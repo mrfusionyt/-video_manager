@@ -82,7 +82,12 @@
         if (detail) {
             detail.textContent = parts.length ? parts.join('  ·  ') : 'Working...';
         }
-        if (extra) extra.textContent = state.current ? String(state.current) : '';
+        if (extra) {
+            var parts = [];
+            if (state.current) parts.push(String(state.current));
+            if (state.eta) parts.push('ETA ' + String(state.eta));
+            extra.textContent = parts.join('  ·  ');
+        }
         return kind;
     }
 

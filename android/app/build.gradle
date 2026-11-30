@@ -10,8 +10,8 @@ android {
         applicationId 'com.videomanager.phone'
         minSdk 24
         targetSdk 36
-        versionCode 126
-        versionName '1.0.24'
+        versionCode 127
+        versionName '1.0.25'
     }
 
     compileOptions {

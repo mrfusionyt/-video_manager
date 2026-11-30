@@ -274,7 +274,8 @@ def _byte_exact_matches(task_id, paths, item_by_path, index,
     if not total:
         return {}
 
-    _set_progress(task_id, 36, 0, total, 'Checking exact copies...')
+    _set_progress(task_id, 36, 0, total, 'Checking exact copies...',
+                  eta_phase='bytes')
     partial_buckets = defaultdict(list)
     done = 0
     for size, group in by_size.items():
@@ -291,9 +292,11 @@ def _byte_exact_matches(task_id, paths, item_by_path, index,
             done += 1
             if done % 100 == 0:
                 _set_progress(task_id, 37, done, total,
-                              f'Checking exact copies {done}/{total}')
+                              f'Checking exact copies {done}/{total}',
+                              eta_phase='bytes')
 
-    _set_progress(task_id, 38, done, total, 'Comparing exact copies...')
+    _set_progress(task_id, 38, done, total, 'Comparing exact copies...',
+                  eta_phase='bytes')
     matches = {}
     for (_size, _partial), entries in partial_buckets.items():
         if len(entries) < 2:
@@ -560,7 +563,134 @@ def _duplicate_cancel_requested(task_id):
         return bool(t and t.get('cancel_requested'))
 
 
-def _set_progress(task_id, progress, processed, total, message):
+def _format_eta(seconds):
+    """Short human-readable estimate used in the progress card."""
+    if seconds is None:
+        return ''
+    try:
+        seconds = int(max(0, round(float(seconds))))
+    except (TypeError, ValueError):
+        return ''
+    if seconds < 60:
+        return f'~{seconds}s'
+    if seconds < 3600:
+        return f'~{seconds // 60}m {seconds % 60}s'
+    return f'~{seconds // 3600}h {(seconds % 3600) // 60}m'
+
+
+def _clear_eta(t):
+    if not t:
+        return
+    t['eta'] = ''
+    t['eta_seconds'] = None
+    t['_eta'] = {}
+
+
+def _media_cached_hint(item, include_audio=False):
+    """Cheap read-only check whether frame/audio caches can be reused."""
+    path = item.get('filepath') or ''
+    if not path:
+        return False
+    try:
+        mtime = float(item.get('mtime') or 0.0)
+        size = int(item.get('size') or 0)
+    except (TypeError, ValueError):
+        return False
+    if mtime <= 0 or size <= 0:
+        try:
+            st = os.stat(path)
+            mtime = mtime or st.st_mtime
+            size = size or st.st_size
+        except OSError:
+            return False
+    try:
+        c = _get_conn().cursor()
+        row = c.execute(
+            "SELECT id, mtime, size FROM files WHERE path = ?", (path,)).fetchone()
+        if not row:
+            return False
+        if abs(float(row['mtime'] or 0.0) - mtime) >= 0.01:
+            return False
+        if int(row['size'] or 0) != size:
+            return False
+        if not c.execute(
+                "SELECT 1 FROM video_frames WHERE file_id = ? LIMIT 1",
+                (row['id'],)).fetchone():
+            return False
+        if include_audio and str(item.get('media_type', 'video')) == 'video':
+            audio = c.execute(
+                "SELECT fp_blob FROM audio_fp WHERE file_id = ?",
+                (row['id'],)).fetchone()
+            if not audio or not audio['fp_blob']:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _media_work_weight(item, include_audio=False):
+    """Work unit for ETA: cached files are cheap, fresh ones scale with length."""
+    if _media_cached_hint(item, include_audio):
+        return 0.08
+    try:
+        duration = max(0.0, float(item.get('duration') or 0.0))
+    except (TypeError, ValueError):
+        duration = 0.0
+    try:
+        size_gb = max(0.0, float(item.get('size') or 0.0)) / (1024.0 ** 3)
+    except (TypeError, ValueError):
+        size_gb = 0.0
+
+    media = str(item.get('media_type', 'video'))
+    weight = 1.0
+    if media == 'video':
+        weight += min(duration, 3600.0) / 120.0
+        if include_audio:
+            weight += min(duration, float(AUDIO_FPCALC_MAX_LENGTH)) / 300.0
+    else:
+        weight += min(size_gb * 4.0, 3.0)
+    return max(0.2, weight)
+
+
+def _update_eta(t, phase, processed, total, weight, weight_total, now):
+    """Estimate remaining time from the measured rate inside the current phase."""
+    phase = phase or 'other'
+    state = t.get('_eta')
+    if not isinstance(state, dict):
+        state = {}
+        t['_eta'] = state
+    if state.get('phase') != phase:
+        state.clear()
+        state.update({
+            'phase': phase, 'started': now, 'done': 0, 'total': 0,
+            'weight_done': 0.0, 'weight_total': 0.0,
+        })
+
+    if weight_total is not None:
+        state['weight_total'] = max(0.0, float(weight_total))
+    if weight is not None:
+        state['weight_done'] += max(0.0, float(weight))
+    state['done'] = int(processed or 0)
+    state['total'] = int(total or 0)
+
+    elapsed = max(0.0, now - float(state['started']))
+    if state['weight_total'] > 0 and state['weight_done'] > 0:
+        remaining = max(0.0, state['weight_total'] - state['weight_done'])
+        seconds = elapsed / state['weight_done'] * remaining
+    elif state['done'] > 0 and state['total'] > state['done']:
+        seconds = elapsed / state['done'] * (state['total'] - state['done'])
+    else:
+        t['eta'] = ''
+        t['eta_seconds'] = None
+        return
+
+    seconds = min(seconds, 24 * 3600)
+    t['eta_seconds'] = seconds
+    t['eta'] = _format_eta(seconds)
+
+
+def _set_progress(task_id, progress, processed, total, message,
+                  eta_phase=None, weight=None, weight_total=None):
     t = scan_progress.get(task_id)
     if t is None:
         return
@@ -569,6 +699,8 @@ def _set_progress(task_id, progress, processed, total, message):
     t['total'] = int(total)
     if t.get('status') != 'cancelling':
         t['message'] = message
+    _update_eta(t, eta_phase, processed, total, weight, weight_total,
+                time.monotonic())
     task_registry.update(
         task_id, progress=t['progress'], processed=t['processed'],
         total=t['total'], message=t.get('message') or message,
@@ -1628,10 +1760,12 @@ def _group_all(task_id, frames_by_path, audio_by_path,
         task_id, paths, item_by_path, index, is_ignored, union, check_cancel)
 
     # ---------- VIDEO ----------
-    _set_progress(task_id, 40, 0, 0, 'Preparing video index...')
+    _set_progress(task_id, 40, 0, 0, 'Preparing video index...',
+                  eta_phase='prep_video')
     hash_objs = _precompute_video_hashes(frames_by_path, paths)
 
-    _set_progress(task_id, 42, 0, 0, 'Building video candidate index...')
+    _set_progress(task_id, 42, 0, 0, 'Building video candidate index...',
+                  eta_phase='video_index')
     video_pairs = _video_candidates(paths, hash_objs, image_path_set, mode=mode)
     print(f"[dup] video candidates (raw): {len(video_pairs)}")
 
@@ -1643,7 +1777,8 @@ def _group_all(task_id, frames_by_path, audio_by_path,
     done_v = 0
     rejected = 0
     if total_vp:
-        _set_progress(task_id, 45, 0, total_vp, 'Verifying video pairs...')
+        _set_progress(task_id, 45, 0, total_vp, 'Verifying video pairs...',
+                      eta_phase='video')
         pairs_list = list(video_pairs)
         with ThreadPoolExecutor(max_workers=COMPARE_WORKERS) as ex:
             futures = [
@@ -1660,15 +1795,17 @@ def _group_all(task_id, frames_by_path, audio_by_path,
                 else:
                     rejected += 1
                 done_v += 1
-                if done_v % 200 == 0 or done_v == total_vp:
+                if done_v % 50 == 0 or done_v == total_vp:
                     pct = 45 + int(done_v / total_vp * 20)
                     _set_progress(task_id, pct, done_v, total_vp,
-                                  f'Video verify {done_v}/{total_vp}')
+                                  f'Video verify {done_v}/{total_vp}',
+                                  eta_phase='video')
     print(f"[dup] video matched: {len(video_matches_by_pair)} / {total_vp} "
           f"(rejected {rejected} loose pairs)")
 
     # ---------- PHOTO ----------
-    _set_progress(task_id, 60, 0, 0, 'Comparing photos...')
+    _set_progress(task_id, 60, 0, 0, 'Comparing photos...',
+                  eta_phase='photos')
     image_matches_by_pair = {}
     if n_images >= 2:
         raw_image_matches = _image_pair_matches(
@@ -1684,7 +1821,8 @@ def _group_all(task_id, frames_by_path, audio_by_path,
     # ---------- AUDIO ----------
     audio_matches_by_pair = {}
     if mode == 'deep':
-        _set_progress(task_id, 65, 0, 0, 'Building audio LSH index...')
+        _set_progress(task_id, 65, 0, 0, 'Building audio LSH index...',
+                      eta_phase='audio_index')
         audio_pairs_all = _audio_lsh_candidates(
             paths, audio_by_path, image_path_set, skip_by_path)
         print(f"[dup] audio candidates (LSH raw): {len(audio_pairs_all)}")
@@ -1695,7 +1833,8 @@ def _group_all(task_id, frames_by_path, audio_by_path,
         total_ap = len(audio_pairs)
         done_a = 0
         if total_ap:
-            _set_progress(task_id, 70, 0, total_ap, 'Audio verify (FFT)...')
+            _set_progress(task_id, 70, 0, total_ap, 'Audio verify (FFT)...',
+                          eta_phase='audio')
             pairs_list = list(audio_pairs)
             with ThreadPoolExecutor(max_workers=COMPARE_WORKERS) as ex:
                 futures = [
@@ -1713,14 +1852,16 @@ def _group_all(task_id, frames_by_path, audio_by_path,
                         union(i, j)
                         audio_matches_by_pair[(i, j)] = res
                     done_a += 1
-                    if done_a % 100 == 0 or done_a == total_ap:
+                    if done_a % 50 == 0 or done_a == total_ap:
                         pct = 70 + int(done_a / total_ap * 25)
                         _set_progress(task_id, pct, done_a, total_ap,
-                                      f'Audio verify {done_a}/{total_ap}')
+                                      f'Audio verify {done_a}/{total_ap}',
+                                      eta_phase='audio')
         print(f"[dup] audio matched: {len(audio_matches_by_pair)} / {total_ap}")
 
     # ---------- СБОРКА ГРУПП ----------
-    _set_progress(task_id, 95, 0, 0, 'Grouping results...')
+    _set_progress(task_id, 95, 0, 0, 'Grouping results...',
+                  eta_phase='grouping')
 
     print(f"[dup] pre-indexing matches by root...")
 
@@ -1890,7 +2031,7 @@ def find_duplicates_async(task_id, filters=None, scan_paths=None, mode='deep'):
         scan_progress[task_id] = {
             'status': 'scanning', 'progress': 0, 'total': 0,
             'processed': 0, 'message': 'Initializing...',
-            'mode': mode,
+            'mode': mode, 'eta': '', 'eta_seconds': None, '_eta': {},
         }
     task_registry.create(
         task_id, 'duplicate_scan', status='scanning', progress=0,
@@ -1956,7 +2097,12 @@ def _find_duplicates_worker(task_id, filters, scan_paths=None, mode='deep'):
 
         check_cancel()
         total = len(all_items)
-        _set_progress(task_id, 0, 0, total, f'Scanning {total} files...')
+        include_audio = (mode == 'deep')
+        weight_by_path = {it['filepath']: _media_work_weight(it, include_audio)
+                          for it in all_items}
+        total_weight = sum(weight_by_path.values()) or float(total or 1)
+        _set_progress(task_id, 0, 0, total, f'Scanning {total} files...',
+                      eta_phase='hash', weight_total=total_weight)
 
         if total == 0:
             DUPLICATE_GROUPS = []
@@ -1978,8 +2124,6 @@ def _find_duplicates_worker(task_id, filters, scan_paths=None, mode='deep'):
         frames_by_path = {}
         audio_by_path = {}
 
-        include_audio = (mode == 'deep')
-
         with ThreadPoolExecutor(max_workers=HASH_WORKERS) as ex:
             futures = {ex.submit(_process_media, it, include_audio): it
                        for it in all_items}
@@ -1994,8 +2138,12 @@ def _find_duplicates_worker(task_id, filters, scan_paths=None, mode='deep'):
 
                 processed += 1
                 pct = int(processed / total * 40)
-                _set_progress(task_id, pct, processed, total,
-                              f'Hashing {processed}/{total}')
+                _set_progress(
+                    task_id, pct, processed, total,
+                    f'Hashing {processed}/{total}', eta_phase='hash',
+                    weight=weight_by_path.get(item['filepath'], 1.0),
+                    weight_total=total_weight,
+                )
 
                 if entry is None:
                     path = item['filepath']
@@ -2037,6 +2185,7 @@ def _find_duplicates_worker(task_id, filters, scan_paths=None, mode='deep'):
             'status': 'complete', 'progress': 100,
             'message': f'Found {len(groups)} duplicate groups ({mode})',
         })
+        _clear_eta(scan_progress[task_id])
         task_registry.update(
             task_id, status='complete', progress=100,
             message=f'Found {len(groups)} duplicate groups ({mode})',
@@ -2056,6 +2205,7 @@ def _find_duplicates_worker(task_id, filters, scan_paths=None, mode='deep'):
             t['status'] = 'cancelled'
             t['message'] = (f"Aborted. {t.get('processed', 0)} "
                             f"of {t.get('total', 0)} files processed.")
+            _clear_eta(t)
         task_registry.update(
             task_id, status='cancelled',
             message=t.get('message') or 'Aborted.',
@@ -2067,6 +2217,7 @@ def _find_duplicates_worker(task_id, filters, scan_paths=None, mode='deep'):
         t = scan_progress.get(task_id) or {}
         t['status'] = 'error'
         t['message'] = str(e)
+        _clear_eta(t)
         task_registry.update(
             task_id, status='error', message=t['message'],
             processed=t.get('processed', 0), total=t.get('total', 0),
