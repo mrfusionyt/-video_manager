@@ -17,6 +17,7 @@ import queue
 import hashlib
 import tempfile
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import filedialog, messagebox
 
 from launcher_log import LOG_QUEUE, append_log, install_log_redirect
@@ -36,7 +37,7 @@ from addon.photo_classifier import state as pv_state
 # =====================================================================
 # UPDATE SETTINGS
 # =====================================================================
-CURRENT_VERSION = '1.0.23'
+CURRENT_VERSION = '1.0.24'
 GITHUB_USER = 'mrfusionyt'
 GITHUB_REPO = '-video_manager'
 AUTO_UPDATE_INTERVAL = 3600       # seconds between automatic checks
@@ -112,6 +113,28 @@ def _blend_hex(first, second, ratio):
         int(round(a[i] + (b[i] - a[i]) * ratio)) for i in range(3))
 
 
+def _fit_window_to_content():
+    """Grow upward when a dynamic card appears, so the bottom buttons stay put."""
+    if not tk_root:
+        return
+    try:
+        tk_root.update_idletasks()
+        needed = tk_root.winfo_reqheight()
+        current = tk_root.winfo_height()
+        if needed <= current:
+            return
+        width = tk_root.winfo_width()
+        match = re.match(r'(\d+)x(\d+)([+-]\d+)([+-]\d+)$', tk_root.geometry())
+        if match:
+            x, y = int(match.group(3)), int(match.group(4))
+            y = max(0, y - (needed - current))
+            tk_root.geometry(f'{width}x{needed}+{x}+{y}')
+        else:
+            tk_root.geometry(f'{width}x{needed}')
+    except Exception:
+        pass
+
+
 def _show_update_progress():
     if not update_progress_frame or update_progress_frame.winfo_ismapped():
         return
@@ -119,6 +142,7 @@ def _show_update_progress():
         update_progress_frame.pack(before=update_btn, fill=tk.X, pady=(0, 6))
     else:
         update_progress_frame.pack(fill=tk.X, pady=(0, 6))
+    _fit_window_to_content()
 
 
 def _paint_update_progress(percent=None, state='active', detail=None):
@@ -194,6 +218,7 @@ def set_update_ui(status=None, color='#ff596b', btn_text=None,
                 update_btn.config(state=btn_state)
             if show_btn and not update_btn.winfo_ismapped():
                 update_btn.pack(fill=tk.X, padx=0, pady=(0, 6))
+                _fit_window_to_content()
         if progress is not None or progress_state is not None:
             _paint_update_progress(progress,
                                    progress_state or 'active',
@@ -641,6 +666,7 @@ def show_update_indicator(latest_version, download_url, checksum_url=None):
     if update_btn and not update_btn.winfo_ismapped():
         update_btn.config(text=f'Update to v{latest_version}', state=tk.NORMAL)
         update_btn.pack(fill=tk.X, padx=0, pady=(0, 6))
+        _fit_window_to_content()
     if status_label:
         status_label.config(text=f'Update v{latest_version} available!', fg='#ff596b')
     if tray_icon:
@@ -996,19 +1022,41 @@ def make_url_row(parent, label_text: str, url: str):
 
 
 class RoundedButton(tk.Canvas):
-    """Canvas button styled like the unified app buttons (tint + red border, stronger red on hover)."""
+    """Canvas button styled like the unified app buttons.
+
+    The width follows the measured label, so captions never cross the border.
+    """
+    SIDE_PAD = 9
+
     def __init__(self,parent,text,command,primary=False,width=130,height=34):
-        super().__init__(parent,width=width,height=height,bg=parent.cget('bg'),highlightthickness=0,bd=0,cursor='hand2')
-        self.text=text; self.command=command; self.primary=primary; self.w=width; self.h=height
-        self.normal='#2e1e22'; self.hover='#4b3248'
-        self.fg='#e6e7ea'
-        self.bind('<Configure>',lambda e:self.draw(self.normal)); self.bind('<Enter>',lambda e:self.draw(self.hover)); self.bind('<Leave>',lambda e:self.draw(self.normal)); self.bind('<Button-1>',lambda e:self.command())
+        self.text=text; self.command=command; self.primary=primary
+        self.normal='#2e1e22'; self.hover='#4b3248'; self.fg='#e6e7ea'
+        self.font=tkfont.Font(root=parent,family='Segoe UI',size=9,
+                              weight='bold' if primary else 'normal')
+        self.w=max(width,self.font.measure(text)+2*self.SIDE_PAD); self.h=height
+        super().__init__(parent,width=self.w,height=height,bg=parent.cget('bg'),
+                         highlightthickness=0,bd=0,cursor='hand2')
+        self._color=self.normal
+        self.bind('<Configure>',self._on_configure)
+        self.bind('<Enter>',lambda e:self._set_color(self.hover))
+        self.bind('<Leave>',lambda e:self._set_color(self.normal))
+        self.bind('<Button-1>',lambda e:self.command())
         self.draw(self.normal)
+
+    def _set_color(self,color):
+        self._color=color
+        self.draw(color)
+
+    def _on_configure(self,event):
+        if event.width>4:
+            self.w=event.width
+        self.draw(self._color)
+
     def draw(self,color):
-        self.delete('all'); r=7; w=self.w; h=self.h
+        self.delete('all'); r=7; w=self.winfo_width() or self.w; h=self.winfo_height() or self.h
         self.create_rectangle(r,0,w-r,h,fill=color,outline=color); self.create_rectangle(0,r,w,h-r,fill=color,outline=color)
         for x,y in [(r,r),(w-r,r),(r,h-r),(w-r,h-r)]: self.create_oval(x-r,y-r,x+r,y+r,fill=color,outline=color)
-        self.create_text(w/2,h/2,text=self.text,fill=self.fg,font=('Segoe UI',9,'bold' if self.primary else 'normal'))
+        self.create_text(w/2,h/2,text=self.text,fill=self.fg,font=self.font)
 
 def _center_tk_dialog(dialog):
     """Size a modal to its content and center it over the launcher window.
@@ -1093,8 +1141,8 @@ def show_password_dialog():
 
     bar = tk.Frame(dialog, bg='#191a1f')
     bar.pack(fill=tk.X, side='bottom', padx=18, pady=14)
-    RoundedButton(bar, 'Cancel', dialog.destroy, False, 92, 34).pack(side='right', padx=(8, 0))
-    RoundedButton(bar, 'Save password', save, True, 130, 34).pack(side='right')
+    RoundedButton(bar, 'Cancel', dialog.destroy, False, 0, 34).pack(side='right', padx=(8, 0))
+    RoundedButton(bar, 'Save password', save, True, 0, 34).pack(side='right')
     dialog.bind('<Escape>', lambda e: dialog.destroy())
     dialog.bind('<Return>', lambda e: save())
     _center_tk_dialog(dialog)
@@ -1111,7 +1159,7 @@ def show_restart_dialog():
     tk.Label(dialog,text='Restart VideoManager?',bg='#191a1f',fg='#f4f4f5',font=('Segoe UI',13,'bold')).pack(anchor='w',padx=20,pady=(18,6))
     tk.Label(dialog,text='The server will briefly go offline and then start again.',bg='#191a1f',fg='#aeb0b8',font=('Segoe UI',9),wraplength=315,justify='left').pack(anchor='w',padx=20)
     bar=tk.Frame(dialog,bg='#191a1f'); bar.pack(fill='x',side='bottom',padx=18,pady=16)
-    RoundedButton(bar,'Cancel',dialog.destroy,False,92,34).pack(side='right',padx=(8,0))
+    RoundedButton(bar,'Cancel',dialog.destroy,False,0,34).pack(side='right',padx=(8,0))
     def confirm():
         dialog.destroy()
         if status_label: status_label.config(text='Restarting...',fg='#ff596b')
@@ -1119,7 +1167,7 @@ def show_restart_dialog():
             try: requests.post(local_url_global+'/restart_server',timeout=3)
             except Exception as exc: print('[restart] request failed:',exc)
         threading.Thread(target=request_restart,daemon=True).start()
-    RoundedButton(bar,'Restart Server',confirm,True,126,34).pack(side='right')
+    RoundedButton(bar,'Restart Server',confirm,True,0,34).pack(side='right')
     dialog.bind('<Escape>',lambda e:dialog.destroy()); dialog.bind('<Return>',lambda e:confirm())
     _center_tk_dialog(dialog)
 
@@ -1254,13 +1302,18 @@ def main():
     for ip in shown_ips:
         append_log(f'Network URL: http://{ip}:{port}')
 
-    def mk_btn(text, cmd, primary=False, width=130):
-        return RoundedButton(btn_bar, text, cmd, primary=primary, width=width, height=34)
+    def mk_btn(text, cmd, primary=False):
+        # 0 lets RoundedButton size itself from the label with a small side pad.
+        return RoundedButton(btn_bar, text, cmd, primary=primary, width=0, height=34)
 
-    mk_btn('Check Updates', force_check_update, width=118).pack(side=tk.LEFT, padx=(0, 7))
-    mk_btn('Restart Server', show_restart_dialog, width=122).pack(side=tk.LEFT, padx=(0, 7))
-    mk_btn('Password', show_password_dialog, width=100).pack(side=tk.LEFT, padx=(0, 7))
-    mk_btn('Open Browser', lambda: webbrowser.open(local_url_global), primary=True, width=118).pack(side=tk.RIGHT)
+    mk_btn('Check Updates', force_check_update).pack(side=tk.LEFT, padx=(0, 5))
+    mk_btn('Restart Server', show_restart_dialog).pack(side=tk.LEFT, padx=(0, 5))
+    mk_btn('Password', show_password_dialog).pack(side=tk.LEFT, padx=(0, 5))
+    mk_btn('Open Browser', lambda: webbrowser.open(local_url_global),
+           primary=True).pack(side=tk.RIGHT)
+
+    # Make sure the initial layout fits; dynamic cards use the same helper.
+    _fit_window_to_content()
 
     tk_root.protocol('WM_DELETE_WINDOW', hide_window)
 
