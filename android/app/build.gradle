@@ -39,3 +39,13 @@ android {
         }
     }
 }
+
+// Bundle the web UI's CSS/JS (including local Bootstrap) so the phone client
+// never depends on a CDN or a Wi-Fi round trip for static files.
+tasks.register('copyWebAssets', Copy) {
+    from '../../static'
+    into 'src/main/assets/static'
+}
+tasks.named('preBuild') {
+    dependsOn 'copyWebAssets'
+}

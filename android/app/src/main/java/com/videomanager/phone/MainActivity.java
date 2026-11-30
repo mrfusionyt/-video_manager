@@ -43,6 +43,9 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
+import java.io.InputStream;
+
 /**
  * Full-screen WebView client for a VideoManager server on the local network.
  * The server, database and video files stay on the PC. The phone only renders
@@ -58,16 +61,15 @@ public class MainActivity extends Activity {
     private static final int FILE_PERMISSION_REQUEST = 1002;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 1003;
 
-    private static final String[] NAV_GLYPHS = {"▶", "▣", "▱", "⇅", "☰"};
-    private static final String[] NAV_LABELS = {"Videos", "Photos", "Folders", "Transfer", "More"};
+    private static final String[] NAV_GLYPHS = {"▶", "▣", "◈", "⇅", "☰"};
+    private static final String[] NAV_LABELS = {"Videos", "Photos", "Classify", "Transfer", "More"};
 
     private static final String[] MORE_LABELS = {
-            "Library Maintenance", "Tasks", "Duplicates", "YouTube Downloader",
-            "Instagram Downloader", "PhotoClassifier", "Settings", "Open web menu",
-            "Server address..."
+            "Folders", "Library Maintenance", "Tasks", "Duplicates", "YouTube Downloader",
+            "Instagram Downloader", "Settings", "Open web menu", "Server address..."
     };
     private static final String[] MORE_PATHS = {
-            "tools", "tasks", "duplicates", "youtube", "instagram", "pv", "settings",
+            "folders", "tools", "tasks", "duplicates", "youtube", "instagram", "settings",
             null, null
     };
 
@@ -282,14 +284,14 @@ public class MainActivity extends Activity {
         int tab = 0;
         if (value.contains("/photos") || value.contains("/photo/")) {
             tab = 1;
-        } else if (value.contains("/folders") || value.contains("/folder_videos")) {
+        } else if (value.contains("/pv") || value.contains("/artists")) {
             tab = 2;
         } else if (value.contains("/transfer")) {
             tab = 3;
-        } else if (value.contains("/settings") || value.contains("/tools")
+        } else if (value.contains("/folders") || value.contains("/folder_videos")
+                || value.contains("/settings") || value.contains("/tools")
                 || value.contains("/duplicates") || value.contains("/tasks")
                 || value.contains("/youtube") || value.contains("/instagram")
-                || value.contains("/pv") || value.contains("/artists")
                 || value.contains("/playlists") || value.contains("/login")) {
             tab = 4;
         }
@@ -307,7 +309,7 @@ public class MainActivity extends Activity {
                 loadSite(pageUrl("photos"));
                 break;
             case 2:
-                loadSite(pageUrl("folders"));
+                loadSite(pageUrl("pv/"));
                 break;
             case 3:
                 loadSite(pageUrl("transfer"));
@@ -566,6 +568,37 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return handleUrl(url);
+            }
+
+            /**
+             * Static CSS/JS is shipped inside the APK, so page styling and app
+             * logic load instantly instead of doing a Wi-Fi round trip on every
+             * navigation. Anything missing falls back to the server.
+             */
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view,
+                                                              WebResourceRequest request) {
+                Uri url = request.getUrl();
+                if (url == null) return null;
+                String path = url.getPath();
+                if (path == null || !path.startsWith("/static/")) return null;
+                // Only serve assets for our own server; external pages keep
+                // their own static files.
+                String serverHost = Uri.parse(serverRoot()).getHost();
+                if (serverHost == null || !serverHost.equals(url.getHost())) return null;
+                try {
+                    InputStream stream = getAssets().open(path.substring(1));
+                    String mime;
+                    if (path.endsWith(".css")) mime = "text/css";
+                    else if (path.endsWith(".js")) mime = "application/javascript";
+                    else if (path.endsWith(".png")) mime = "image/png";
+                    else if (path.endsWith(".svg")) mime = "image/svg+xml";
+                    else if (path.endsWith(".woff2")) mime = "font/woff2";
+                    else mime = "application/octet-stream";
+                    return new WebResourceResponse(mime, "UTF-8", stream);
+                } catch (IOException e) {
+                    return null;
+                }
             }
 
             @Override
@@ -846,10 +879,14 @@ public class MainActivity extends Activity {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             url = "http://" + url;
         }
-        // Do not append a slash after a query string: it would turn
-        // "?profile=female" into "?profile=female/".
+        // Only a bare server root needs a trailing slash. Named routes are
+        // registered without one in Flask: "/photos/" and "/folders/" are 404,
+        // so appending it there made the Photos/Folders tabs open an error.
         if (!url.endsWith("/") && url.indexOf('?') < 0 && url.indexOf('#') < 0) {
-            url += "/";
+            String hostPart = url.replaceFirst("^https?://", "");
+            if (!hostPart.contains("/")) {
+                url += "/";
+            }
         }
         return url;
     }
