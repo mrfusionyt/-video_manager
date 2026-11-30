@@ -226,9 +226,61 @@
         videoEl.loop = false;
 
         slideEl.appendChild(videoEl);
+
+        var loading = document.createElement('div');
+        loading.className = 'vp-loading is-visible';
+        loading.setAttribute('aria-hidden', 'true');
+        loading.innerHTML = ''
+            + '<div class="vp-loading-card">'
+            + '<div class="vp-loading-mark">▶</div>'
+            + '<div class="vp-loading-ring"></div>'
+            + '<div class="vp-loading-title">Loading video</div>'
+            + '<div class="vp-loading-sub">Buffering from your PC…</div>'
+            + '<div class="vp-loading-dots"><i></i><i></i><i></i></div>'
+            + '</div>';
+        slideEl.appendChild(loading);
+
+        var loadingTitle = loading.querySelector('.vp-loading-title');
+        var loadingSub = loading.querySelector('.vp-loading-sub');
+        var loadingMark = loading.querySelector('.vp-loading-mark');
+        var loadingRing = loading.querySelector('.vp-loading-ring');
+        var setLoading = function (visible, failed) {
+            loading.classList.toggle('is-visible', Boolean(visible));
+            loading.classList.toggle('is-error', Boolean(failed));
+            if (failed) {
+                loadingMark.textContent = '!';
+                loadingTitle.textContent = 'Video unavailable';
+                loadingSub.textContent = 'Check the connection to your PC';
+            } else {
+                loadingMark.textContent = '▶';
+                loadingTitle.textContent = 'Loading video';
+                loadingSub.textContent = 'Buffering from your PC…';
+            }
+        };
+        var showLoading = function () { setLoading(true, false); };
+        var hideLoading = function () { setLoading(false, false); };
+        var failLoading = function () { setLoading(true, true); };
+
+        videoEl.addEventListener('loadstart', showLoading);
+        videoEl.addEventListener('waiting', showLoading);
+        videoEl.addEventListener('stalled', showLoading);
+        videoEl.addEventListener('seeking', showLoading);
+        videoEl.addEventListener('loadeddata', hideLoading);
+        videoEl.addEventListener('canplay', hideLoading);
+        videoEl.addEventListener('playing', hideLoading);
+        videoEl.addEventListener('seeked', hideLoading);
+        videoEl.addEventListener('error', failLoading);
+
         attachPersistence(videoEl, videoId);
 
-        var entry = { slide: slideEl, video: videoEl, feedIndex: feedIndex, videoId: videoId };
+        var entry = {
+            slide: slideEl,
+            video: videoEl,
+            loading: loading,
+            setLoading: setLoading,
+            feedIndex: feedIndex,
+            videoId: videoId
+        };
         slideMap.set(feedIndex, entry);
         return entry;
     }

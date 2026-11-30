@@ -8,7 +8,44 @@
 (function () {
     'use strict';
 
+    function thumbWrapper(img) {
+        if (!img || !img.classList || !img.classList.contains('video-thumbnail')) return null;
+        return img.closest ? img.closest('.video-wrapper') : null;
+    }
+
+    function syncThumb(img) {
+        var wrapper = thumbWrapper(img);
+        if (!wrapper) return;
+        var ready = img.complete && img.naturalWidth > 0;
+        wrapper.classList.toggle('is-thumb-loading', !ready);
+    }
+
+    function scanThumbs(root) {
+        (root || document).querySelectorAll('img.video-thumbnail').forEach(syncThumb);
+    }
+
+    document.addEventListener('load', function (event) {
+        var wrapper = thumbWrapper(event.target);
+        if (wrapper) wrapper.classList.remove('is-thumb-loading');
+    }, true);
+    document.addEventListener('error', function (event) {
+        var wrapper = thumbWrapper(event.target);
+        if (wrapper) wrapper.classList.remove('is-thumb-loading');
+    }, true);
+
+    if (window.MutationObserver) {
+        new MutationObserver(function (mutations) {
+            mutations.forEach(function (mutation) {
+                if (mutation.target && mutation.target.nodeType === 1) scanThumbs(mutation.target);
+                (mutation.addedNodes || []).forEach(function (node) {
+                    if (node.nodeType === 1) scanThumbs(node);
+                });
+            });
+        }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
+        scanThumbs(document);
         var hamburgerBtn        = document.getElementById('hamburgerBtn');
         var mobileDrawer        = document.getElementById('mobileDrawer');
         var mobileDrawerOverlay = document.getElementById('mobileDrawerOverlay');

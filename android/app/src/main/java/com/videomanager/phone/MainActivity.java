@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -57,8 +58,18 @@ public class MainActivity extends Activity {
     private static final int FILE_PERMISSION_REQUEST = 1002;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 1003;
 
-    private static final String[] NAV_GLYPHS = {"▶", "▣", "▱", "⚙"};
-    private static final String[] NAV_LABELS = {"Videos", "Photos", "Folders", "Settings"};
+    private static final String[] NAV_GLYPHS = {"▶", "▣", "▱", "⇅", "☰"};
+    private static final String[] NAV_LABELS = {"Videos", "Photos", "Folders", "Transfer", "More"};
+
+    private static final String[] MORE_LABELS = {
+            "Library Maintenance", "Tasks", "Duplicates", "YouTube Downloader",
+            "Instagram Downloader", "PhotoClassifier", "Settings", "Open web menu",
+            "Server address..."
+    };
+    private static final String[] MORE_PATHS = {
+            "tools", "tasks", "duplicates", "youtube", "instagram", "pv", "settings",
+            null, null
+    };
 
     private static final String INJECT_STYLE = """
             (function () {
@@ -108,23 +119,9 @@ public class MainActivity extends Activity {
                         document.body.appendChild(button);
                     }
                 }
-                function bindVideo(video) {
-                    if (video.__vmPhoneBound) return;
-                    video.__vmPhoneBound = true;
-                    video.addEventListener('waiting', function () { call('setVideoLoading', true); });
-                    video.addEventListener('stalled', function () { call('setVideoLoading', true); });
-                    video.addEventListener('playing', function () { call('setVideoLoading', false); });
-                    video.addEventListener('canplay', function () { call('setVideoLoading', false); });
-                    video.addEventListener('loadeddata', function () { call('setVideoLoading', false); });
-                    video.addEventListener('error', function () { call('setVideoLoading', false); });
-                }
-                function bindVideos() {
-                    document.querySelectorAll('video').forEach(bindVideo);
-                }
                 addBackButton();
-                bindVideos();
                 if (window.MutationObserver) {
-                    new MutationObserver(bindVideos).observe(document.documentElement, {
+                    new MutationObserver(addBackButton).observe(document.documentElement, {
                         childList: true,
                         subtree: true
                     });
@@ -140,12 +137,13 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private SharedPreferences prefs;
 
-    private final TextView[] navGlyphs = new TextView[4];
-    private final TextView[] navLabels = new TextView[4];
+    private final TextView[] navGlyphs = new TextView[NAV_LABELS.length];
+    private final TextView[] navLabels = new TextView[NAV_LABELS.length];
     private int activeTab = 0;
 
     private FrameLayout loadingOverlay;
     private TextView loadingText;
+    private TextView loadingSubtitle;
     private ProgressBar loadingSpinner;
     private LinearLayout errorOverlay;
     private TextView errorDetail;
@@ -153,7 +151,7 @@ public class MainActivity extends Activity {
     private TextView errorIcon;
     private boolean errorVisible = false;
     private int pageLoadingCount = 0;
-    private boolean videoLoading = false;
+    private String lastUrl = "";
 
     private ValueCallback<Uri[]> filePathCallback;
     private Intent pendingChooserIntent;
@@ -250,13 +248,16 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            item.setOnClickListener(v -> navigateTab(index));
-            item.setOnLongClickListener(v -> {
-                if (index == 3) {
-                    showServerDialog(false);
-                    return true;
+            item.setOnClickListener(v -> {
+                if (index == 4) {
+                    showMoreMenu();
+                } else {
+                    navigateTab(index);
                 }
-                return false;
+            });
+            item.setOnLongClickListener(v -> {
+                showServerDialog(false);
+                return true;
             });
 
             row.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
@@ -283,10 +284,14 @@ public class MainActivity extends Activity {
             tab = 1;
         } else if (value.contains("/folders") || value.contains("/folder_videos")) {
             tab = 2;
+        } else if (value.contains("/transfer")) {
+            tab = 3;
         } else if (value.contains("/settings") || value.contains("/tools")
                 || value.contains("/duplicates") || value.contains("/tasks")
-                || value.contains("transfer")) {
-            tab = 3;
+                || value.contains("/youtube") || value.contains("/instagram")
+                || value.contains("/pv") || value.contains("/artists")
+                || value.contains("/playlists") || value.contains("/login")) {
+            tab = 4;
         }
         if (tab != activeTab) {
             activeTab = tab;
@@ -299,13 +304,16 @@ public class MainActivity extends Activity {
         updateNavColors();
         switch (index) {
             case 1:
-                loadSite(serverRoot() + "photos");
+                loadSite(pageUrl("photos"));
                 break;
             case 2:
-                loadSite(serverRoot() + "folders");
+                loadSite(pageUrl("folders"));
                 break;
             case 3:
-                loadSite(serverRoot() + "settings");
+                loadSite(pageUrl("transfer"));
+                break;
+            case 4:
+                loadSite(pageUrl("tools"));
                 break;
             case 0:
             default:
@@ -314,36 +322,125 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showMoreMenu() {
+        new AlertDialog.Builder(this)
+                .setTitle("More")
+                .setItems(MORE_LABELS, (dialog, which) -> {
+                    if (which == MORE_PATHS.length - 1) {
+                        showServerDialog(false);
+                    } else if (which == MORE_PATHS.length - 2) {
+                        openWebMenu();
+                    } else {
+                        loadSite(pageUrl(MORE_PATHS[which]));
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void openWebMenu() {
+        webView.evaluateJavascript(
+                "(function(){var b=document.getElementById('hamburgerBtn');"
+                        + "if(b){b.click();return true;}return false;})()", null);
+    }
+
     private FrameLayout createLoadingOverlay() {
         FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(Color.argb(175, 0, 0, 0));
+        overlay.setBackgroundResource(R.drawable.loading_gradient);
         overlay.setVisibility(View.GONE);
 
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        GradientDrawable cardBackground = new GradientDrawable();
+        cardBackground.setColor(Color.argb(232, 28, 28, 32));
+        cardBackground.setCornerRadius(dp(24));
+        cardBackground.setStroke(dp(1), Color.argb(50, 255, 255, 255));
+        card.setBackground(cardBackground);
+        card.setElevation(dp(12));
+        card.setPadding(dp(34), dp(34), dp(34), dp(30));
 
-        loadingSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleLarge);
-        loadingSpinner.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(220, 53, 69)));
-        box.addView(loadingSpinner, new LinearLayout.LayoutParams(
-                dp(64), dp(64)));
+        GradientDrawable markBackground = new GradientDrawable();
+        markBackground.setShape(GradientDrawable.OVAL);
+        markBackground.setColor(Color.argb(38, 220, 53, 69));
+        markBackground.setStroke(dp(1), Color.argb(120, 220, 53, 69));
 
-        loadingText = new TextView(this);
-        loadingText.setText("Connecting...");
-        loadingText.setTextColor(Color.rgb(235, 235, 238));
-        loadingText.setTextSize(15f);
-        loadingText.setGravity(Gravity.CENTER);
-        loadingText.setPadding(0, dp(18), 0, 0);
-        AlphaAnimation pulse = new AlphaAnimation(0.5f, 1f);
-        pulse.setDuration(850);
-        pulse.setRepeatMode(Animation.REVERSE);
-        pulse.setRepeatCount(Animation.INFINITE);
-        loadingText.startAnimation(pulse);
-        box.addView(loadingText, new LinearLayout.LayoutParams(
+        TextView mark = new TextView(this);
+        mark.setText("▶");
+        mark.setTextSize(30f);
+        mark.setTextColor(Color.rgb(220, 53, 69));
+        mark.setGravity(Gravity.CENTER);
+        mark.setBackground(markBackground);
+        AlphaAnimation markPulse = new AlphaAnimation(0.65f, 1f);
+        markPulse.setDuration(1100);
+        markPulse.setRepeatMode(Animation.REVERSE);
+        markPulse.setRepeatCount(Animation.INFINITE);
+        mark.startAnimation(markPulse);
+        card.addView(mark, new LinearLayout.LayoutParams(dp(64), dp(64)));
+
+        TextView kicker = new TextView(this);
+        kicker.setText("VIDEOMANAGER");
+        kicker.setTextColor(Color.rgb(184, 187, 196));
+        kicker.setTextSize(10f);
+        kicker.setGravity(Gravity.CENTER);
+        kicker.setLetterSpacing(0.16f);
+        kicker.setPadding(0, dp(18), 0, 0);
+        card.addView(kicker, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        overlay.addView(box, new FrameLayout.LayoutParams(
+        loadingText = new TextView(this);
+        loadingText.setText("Connecting...");
+        loadingText.setTextColor(Color.rgb(245, 245, 247));
+        loadingText.setTextSize(19f);
+        loadingText.setGravity(Gravity.CENTER);
+        loadingText.setPadding(0, dp(6), 0, 0);
+        card.addView(loadingText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        loadingSubtitle = new TextView(this);
+        loadingSubtitle.setText("Preparing your library on the PC…");
+        loadingSubtitle.setTextColor(Color.rgb(150, 153, 162));
+        loadingSubtitle.setTextSize(12f);
+        loadingSubtitle.setGravity(Gravity.CENTER);
+        loadingSubtitle.setPadding(0, dp(4), 0, 0);
+        card.addView(loadingSubtitle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        loadingSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        loadingSpinner.setIndeterminate(true);
+        loadingSpinner.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(220, 53, 69)));
+        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(
+                dp(180), dp(5));
+        spinnerParams.topMargin = dp(22);
+        card.addView(loadingSpinner, spinnerParams);
+
+        LinearLayout dots = new LinearLayout(this);
+        dots.setOrientation(LinearLayout.HORIZONTAL);
+        dots.setGravity(Gravity.CENTER);
+        dots.setPadding(0, dp(14), 0, 0);
+        for (int i = 0; i < 3; i++) {
+            TextView dot = new TextView(this);
+            dot.setText("●");
+            dot.setTextSize(9f);
+            dot.setTextColor(Color.rgb(220, 53, 69));
+            AlphaAnimation blink = new AlphaAnimation(0.25f, 1f);
+            blink.setDuration(720);
+            blink.setStartOffset(i * 160L);
+            blink.setRepeatMode(Animation.REVERSE);
+            blink.setRepeatCount(Animation.INFINITE);
+            dot.startAnimation(blink);
+            dots.addView(dot, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        card.addView(dots, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        overlay.addView(card, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER));
@@ -425,7 +522,7 @@ public class MainActivity extends Activity {
                 0f));
 
         TextView tip = new TextView(this);
-        tip.setText("Tip: long press Settings in the bottom bar to change the address anytime.");
+        tip.setText("Tip: long press any tab to change the server address anytime.");
         tip.setTextColor(Color.rgb(130, 132, 140));
         tip.setTextSize(12f);
         tip.setGravity(Gravity.CENTER);
@@ -474,6 +571,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 hideError();
+                lastUrl = url == null ? "" : url;
                 pageLoadingCount = 1;
                 updateLoadingOverlay();
                 setActiveTab(url);
@@ -481,6 +579,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                lastUrl = url == null ? "" : url;
                 pageLoadingCount = 0;
                 updateLoadingOverlay();
                 setActiveTab(url);
@@ -588,24 +687,7 @@ public class MainActivity extends Activity {
                 handleUrl(url);
                 return;
             }
-            try {
-                DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-                String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
-                DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
-                String cookie = CookieManager.getInstance().getCookie(url);
-                if (cookie != null && !cookie.isEmpty()) {
-                    request.addRequestHeader("Cookie", cookie);
-                }
-                request.setTitle(name);
-                request.setDescription("VideoManager download");
-                request.setNotificationVisibility(
-                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
-                manager.enqueue(request);
-                Toast.makeText(this, "Downloading: " + name, Toast.LENGTH_SHORT).show();
-            } catch (Exception e) {
-                Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
+            downloadUrl(url, contentDisposition, mimeType);
         });
     }
 
@@ -711,11 +793,39 @@ public class MainActivity extends Activity {
     private boolean openInMainView(String url) {
         if (url == null) return true;
         if (url.startsWith("http://") || url.startsWith("https://")) {
-            loadSite(url);
+            String path = Uri.parse(url).getPath();
+            // Some Duplicates links open the raw stream directly; downloading
+            // is the only useful behaviour for that URL in a WebView.
+            if (path != null && path.startsWith("/video/")) {
+                downloadUrl(url, null, "video/mp4");
+            } else {
+                loadSite(url);
+            }
         } else {
             handleUrl(url);
         }
         return true;
+    }
+
+    private void downloadUrl(String url, String contentDisposition, String mimeType) {
+        try {
+            DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null && !cookie.isEmpty()) {
+                request.addRequestHeader("Cookie", cookie);
+            }
+            request.setTitle(name);
+            request.setDescription("VideoManager download");
+            request.setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            manager.enqueue(request);
+            Toast.makeText(this, "Downloading: " + name, Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     /** Keep http(s) navigation inside the app; hand other schemes to Android. */
@@ -736,7 +846,11 @@ public class MainActivity extends Activity {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             url = "http://" + url;
         }
-        if (!url.endsWith("/")) url += "/";
+        // Do not append a slash after a query string: it would turn
+        // "?profile=female" into "?profile=female/".
+        if (!url.endsWith("/") && url.indexOf('?') < 0 && url.indexOf('#') < 0) {
+            url += "/";
+        }
         return url;
     }
 
@@ -744,12 +858,33 @@ public class MainActivity extends Activity {
         return normalizeUrl(prefs.getString(PREF_SERVER_URL, DEFAULT_SERVER_URL));
     }
 
+    /** Keep the library profile when the native bar navigates to a new page. */
+    private String currentProfileQuery() {
+        String url = lastUrl == null || lastUrl.isEmpty() ? webView.getUrl() : lastUrl;
+        if (url == null || url.isEmpty()) return "";
+        try {
+            String profile = Uri.parse(url).getQueryParameter("profile");
+            if (profile == null || profile.trim().isEmpty()) return "";
+            return "?profile=" + Uri.encode(profile);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String pageUrl(String relative) {
+        String url = serverRoot();
+        if (relative != null && !relative.trim().isEmpty()) {
+            url += relative.startsWith("/") ? relative.substring(1) : relative;
+        }
+        return url + currentProfileQuery();
+    }
+
     private void loadSite(String raw) {
         webView.loadUrl(normalizeUrl(raw));
     }
 
     private void loadHome() {
-        navigateTab(0);
+        loadSite(pageUrl(""));
     }
 
     private void hideError() {
@@ -771,9 +906,13 @@ public class MainActivity extends Activity {
             loadingOverlay.setVisibility(View.GONE);
             return;
         }
-        boolean show = pageLoadingCount > 0 || videoLoading;
+        // Video buffering is handled by an inline card in the player. This
+        // overlay is only for initial page loads, so it can never get stuck
+        // because of a hidden preview video.
+        boolean show = pageLoadingCount > 0;
         loadingOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
-        loadingText.setText(videoLoading ? "Loading video..." : "Connecting...");
+        loadingText.setText("Connecting...");
+        loadingSubtitle.setText("Preparing your library on the PC…");
     }
 
     private void goBack() {
@@ -901,12 +1040,11 @@ public class MainActivity extends Activity {
             runOnUiThread(MainActivity.this::goBack);
         }
 
+        /** Kept for older pages; buffering now uses the inline player card. */
         @JavascriptInterface
         public void setVideoLoading(boolean loading) {
-            runOnUiThread(() -> {
-                videoLoading = loading;
-                updateLoadingOverlay();
-            });
+            // Intentionally no-op: one global native overlay was greedy and could
+            // get stuck because of hidden preview videos. The player owns its UI.
         }
     }
 }
