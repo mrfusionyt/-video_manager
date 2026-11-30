@@ -5,9 +5,11 @@ behaviour — upload files/folders, choose a destination on the server, avoid
 name collisions and show recent files — but uses Flask and stores settings in
 the common VideoManager app-data folder.
 
-Uploads are chunked jobs: the browser keeps the selected files in IndexedDB
-and sends one chunk at a time. The job state lives on the server, so progress
-survives a page refresh and the transfer can be cancelled at any moment.
+Uploads are chunked jobs. The browser sends chunks from several workers, and
+the server writes each chunk at its exact offset: chunks may arrive out of
+order and duplicated chunks are ignored. The job state lives on the server,
+so progress survives a page refresh and the transfer can be cancelled at any
+moment.
 """
 
 import json
@@ -43,12 +45,26 @@ DEFAULTS = {
     'max_file_size': 0,
     'preserve_structure': True,
     'collision': 'rename',
+    'parallel': 3,
 }
 
 _INVALID_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
 _COLLISION_MODES = ('rename', 'overwrite', 'skip')
+
+
+def valid_parallel(value, default=None):
+    """Return a bounded worker count, or None when the value is unusable."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return number if MIN_PARALLEL <= number <= MAX_PARALLEL else None
+
+
 CHUNK_SIZE = 8 * 1024 * 1024
 MAX_CHUNK_SIZE = 8 * 1024 * 1024
+MIN_PARALLEL = 1
+MAX_PARALLEL = 8
 JOB_TTL_SECONDS = 24 * 60 * 60
 MAX_FILES_PER_JOB = 5000
 JOB_SAVE_INTERVAL = 2.0
@@ -88,6 +104,7 @@ def load_config():
     data['preserve_structure'] = bool(data['preserve_structure'])
     if data['collision'] not in _COLLISION_MODES:
         data['collision'] = 'rename'
+    data['parallel'] = valid_parallel(data.get('parallel'), DEFAULTS['parallel'])
     return data
 
 
@@ -100,6 +117,9 @@ def public_config():
         'max_file_size': int(config.get('max_file_size') or 0),
         'preserve_structure': bool(config.get('preserve_structure', True)),
         'collision': config.get('collision', 'rename'),
+        'parallel': int(config.get('parallel') or DEFAULTS['parallel']),
+        'min_parallel': MIN_PARALLEL,
+        'max_parallel': MAX_PARALLEL,
     }
 
 
@@ -176,6 +196,7 @@ def settings_snapshot():
         'max_file_size': int(config.get('max_file_size') or 0),
         'preserve_structure': bool(config.get('preserve_structure', True)),
         'collision': config.get('collision', 'rename'),
+        'parallel': int(config.get('parallel') or DEFAULTS['parallel']),
     }
 
 
@@ -198,6 +219,58 @@ def maybe_save_job(job, force=False):
     if force or now - _job_save_times.get(job_id, 0) >= JOB_SAVE_INTERVAL:
         save_job(job)
         _job_save_times[job_id] = now
+
+
+def chunk_count(size, chunk_size=CHUNK_SIZE):
+    """Number of 8 MiB chunks needed for a file of the given size."""
+    return (max(0, int(size)) + chunk_size - 1) // chunk_size
+
+
+def expected_chunk_length(size, chunk_index, chunk_size=CHUNK_SIZE):
+    """Expected bytes for one chunk index, including the short final chunk."""
+    offset = int(chunk_index) * chunk_size
+    if offset >= int(size):
+        return 0
+    return min(chunk_size, int(size) - offset)
+
+
+def next_missing_chunk(chunks, size, chunk_size=CHUNK_SIZE):
+    """Smallest chunk index that has not been accepted yet."""
+    index = 0
+    total = chunk_count(size, chunk_size)
+    while index < total and str(index) in chunks:
+        index += 1
+    return index
+
+
+def ensure_chunk_state(file_state):
+    """Normalise chunk bookkeeping, including jobs created by older builds."""
+    size = int(file_state.get('size') or 0)
+    chunks = file_state.get('chunks')
+    if not isinstance(chunks, dict):
+        # Older jobs only stored a contiguous chunk counter.
+        chunks = {
+            str(i): expected_chunk_length(size, i)
+            for i in range(int(file_state.get('chunks_received') or 0))
+        }
+        chunks = {k: v for k, v in chunks.items() if v > 0}
+    else:
+        chunks = {
+            str(k): int(v) for k, v in chunks.items()
+            if str(k).isdigit() and int(v) > 0
+        }
+    file_state['chunks'] = chunks
+    file_state['received'] = sum(chunks.values())
+    file_state['chunks_received'] = len(chunks)
+    file_state['next_chunk'] = next_missing_chunk(chunks, size)
+    if not size or file_state['received'] >= size:
+        if file_state.get('status') in ('pending', 'uploading'):
+            file_state['status'] = 'done'
+
+
+def migrate_job_chunks(job):
+    for file_state in job.get('files', []):
+        ensure_chunk_state(file_state)
 
 
 _JOB_STATUS_MAP = {
@@ -288,7 +361,11 @@ def get_job(job_id):
                 job = json.load(f)
             if not job.get('dir') or not os.path.isdir(job['dir']):
                 return None
+            migrate_job_chunks(job)
             _jobs[job_id] = job
+            if job['status'] == 'uploading':
+                maybe_finalize(job)
+            maybe_save_job(job, force=True)
             _sync_job_task(job)
             task_registry.register_cancel_handler(
                 job_id, lambda: _cancel_job_internal(job_id))
@@ -310,6 +387,7 @@ def job_payload(job):
             'size': f['size'],
             'received': f['received'],
             'chunks_received': f['chunks_received'],
+            'next_chunk': f.get('next_chunk', 0),
             'status': status,
             'error': f.get('error'),
         })
@@ -321,6 +399,7 @@ def job_payload(job):
         'status': job['status'],
         'folder': job.get('folder') or '',
         'chunk_size': CHUNK_SIZE,
+        'parallel': int(job.get('parallel') or DEFAULTS['parallel']),
         'total_bytes': total,
         'received_bytes': received,
         'percent': min(100, round(received * 100 / total)) if total else 100,
@@ -345,6 +424,7 @@ def chunk_payload(job, file_state):
         'file_status': file_state['status'],
         'received': int(file_state['received']),
         'chunks_received': int(file_state['chunks_received']),
+        'next_chunk': int(file_state.get('next_chunk') or 0),
         'received_bytes': received,
         'total_bytes': total,
         'percent': min(100, round(received * 100 / total)) if total else 100,
@@ -451,6 +531,14 @@ def update_config():
             return jsonify({'error': 'Invalid collision setting'}), 400
         updated['collision'] = data['collision']
 
+    if 'parallel' in data:
+        parallel = valid_parallel(data['parallel'])
+        if parallel is None:
+            return jsonify({
+                'error': f'Parallel streams must be {MIN_PARALLEL}-{MAX_PARALLEL}',
+            }), 400
+        updated['parallel'] = parallel
+
     config.update(updated)
     save_config()
     return jsonify({'success': True, 'config': public_config()})
@@ -468,6 +556,11 @@ def start_upload():
 
     cleanup_jobs()
     snap = settings_snapshot()
+    parallel = valid_parallel(data.get('parallel')) if 'parallel' in data else snap['parallel']
+    if parallel is None:
+        return jsonify({
+            'error': f'Parallel streams must be {MIN_PARALLEL}-{MAX_PARALLEL}',
+        }), 400
     root = Path(snap['destination'])
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -498,6 +591,7 @@ def start_upload():
         'collision': snap['collision'],
         'preserve_structure': snap['preserve_structure'],
         'max_file_size': snap['max_file_size'],
+        'parallel': parallel,
     }
 
     preserve = bool(snap['preserve_structure'])
@@ -548,6 +642,8 @@ def start_upload():
             'size': size,
             'received': 0,
             'chunks_received': 0,
+            'chunks': {},
+            'next_chunk': 0,
             'temp': temp,
             'status': status,
             'error': error,
@@ -569,6 +665,7 @@ def start_upload():
     return jsonify({
         'job_id': job_id,
         'chunk_size': CHUNK_SIZE,
+        'parallel': parallel,
         'status': payload['status'],
     })
 
@@ -618,24 +715,40 @@ def upload_chunk(job_id):
         if not file_state['accept']:
             return jsonify({'error': 'This file is not being uploaded'}), 409
 
-        if chunk_index < file_state['chunks_received']:
-            return jsonify(chunk_payload(job, file_state))  # already received after a refresh
-        if chunk_index != file_state['chunks_received']:
-            return jsonify({'error': 'Chunk out of order'}), 409
-        if file_state['received'] + len(data) > file_state['size']:
-            return jsonify({'error': 'Chunk exceeds the declared file size'}), 400
+        ensure_chunk_state(file_state)
+        expected = expected_chunk_length(file_state['size'], chunk_index)
+        if chunk_index < 0 or expected == 0:
+            return jsonify({'error': 'Invalid chunk index'}), 400
+        if len(data) != expected:
+            return jsonify({'error': 'Unexpected chunk size'}), 400
+        if not file_state.get('temp'):
+            return jsonify({'error': 'This file is not being uploaded'}), 409
 
+        chunk_key = str(chunk_index)
+        chunks = file_state['chunks']
+        if chunk_key in chunks:
+            # A worker retried a chunk that had already landed — nothing to do.
+            return jsonify(chunk_payload(job, file_state))
+
+        # Writing by offset lets workers send different chunks of the same file
+        # in parallel. A gap before this chunk is filled with zeros until its
+        # own request arrives; every byte is written exactly once.
+        offset = chunk_index * CHUNK_SIZE
         write_started = time.perf_counter()
         try:
-            with open(file_state['temp'], 'ab') as out:
+            with open(file_state['temp'], 'r+b') as out:
+                out.seek(offset)
                 out.write(data)
         except OSError as e:
             return jsonify({'error': f'Cannot save chunk: {e}'}), 500
         write_ms = (time.perf_counter() - write_started) * 1000
 
-        file_done = file_state['received'] + len(data) >= file_state['size']
+        chunks[chunk_key] = len(data)
         file_state['received'] += len(data)
-        file_state['chunks_received'] += 1
+        file_state['chunks_received'] = len(chunks)
+        while str(file_state['next_chunk']) in chunks:
+            file_state['next_chunk'] += 1
+        file_done = file_state['received'] >= file_state['size']
         job['updated'] = time.time()
         if file_done:
             file_state['status'] = 'done'
@@ -646,8 +759,10 @@ def upload_chunk(job_id):
         save_ms = (time.perf_counter() - save_started) * 1000
         _sync_job_task(job)
         current_app.logger.debug(
-            '[transfer] job=%s file=%s chunk=%s bytes=%d read=%.0fms write=%.0fms persist=%.0fms',
-            job_id, index, chunk_index, len(data), read_ms, write_ms, save_ms,
+            '[transfer] job=%s file=%s chunk=%s bytes=%d next=%s '
+            'read=%.0fms write=%.0fms persist=%.0fms',
+            job_id, index, chunk_index, len(data), file_state['next_chunk'],
+            read_ms, write_ms, save_ms,
         )
         return jsonify(chunk_payload(job, file_state))
 
@@ -659,6 +774,19 @@ def upload_status(job_id):
         return jsonify({'error': 'Upload job not found'}), 404
     with _jobs_lock:
         return jsonify(job_payload(job))
+
+
+@file_transfer_bp.route('/api/upload/<job_id>/ping', methods=['POST'])
+def ping_upload(job_id):
+    """Keep an active job fresh while the page is hidden or the phone sleeps."""
+    job = get_job(job_id)
+    if job is None:
+        return jsonify({'error': 'Upload job not found'}), 404
+    with _jobs_lock:
+        job['updated'] = time.time()
+        maybe_save_job(job)
+        _sync_job_task(job)
+    return jsonify({'ok': True, 'status': job['status']})
 
 
 @file_transfer_bp.route('/api/upload/<job_id>/cancel', methods=['POST'])

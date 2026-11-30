@@ -83,6 +83,11 @@
                 <span id="progressBytes">0 B / 0 B</span>
                 <button id="cancelBtn" class="btn-add ft-cancel-btn" type="button">Cancel</button>
             </div>
+            <div id="resumePrompt" class="ft-resume" hidden>
+                <span id="resumeText">Select the same files again to continue.</span>
+                <button id="resumeBtn" class="btn-add ft-resume-btn" type="button">Select files</button>
+                <input id="resumeInput" class="ft-hidden-input" type="file" multiple>
+            </div>
         </div>
 
         <div id="uploadStatus" class="ft-status"></div>
@@ -119,10 +124,19 @@
                 <input id="maxFileSize" type="number" min="0" step="1" class="form-control-dark"
                        value="{{ (transfer_config.max_file_size / 1048576)|round(0)|int }}">
             </div>
+            <div>
+                <label class="ft-field-label" for="parallel">Parallel streams (1–8)</label>
+                <input id="parallel" type="number" min="1" max="8" step="1" class="form-control-dark"
+                       value="{{ transfer_config.parallel }}">
+            </div>
             <label class="ft-check">
                 <input id="preserveStructure" type="checkbox" {% if transfer_config.preserve_structure %}checked{% endif %}>
                 <span>Keep folder structure</span>
             </label>
+            <div class="ft-hint ft-options-hint">
+                <span class="ft-hint-dot"></span>
+                <span>Three streams are used by default. If the phone closes the tab, return to this page and select the same files again — the server resumes from the bytes it already received.</span>
+            </div>
         </div>
         <div id="configStatus" class="ft-status"></div>
     </section>
@@ -149,8 +163,10 @@ const FT_API = {
     uploadStart: {{ url_for('file_transfer.start_upload')|tojson }},
     jobStatus: {{ url_for('file_transfer.upload_status', job_id='__job__')|tojson }},
     jobChunk: {{ url_for('file_transfer.upload_chunk', job_id='__job__')|tojson }},
+    jobPing: {{ url_for('file_transfer.ping_upload', job_id='__job__')|tojson }},
     jobCancel: {{ url_for('file_transfer.cancel_upload', job_id='__job__')|tojson }},
     history: {{ url_for('file_transfer.history')|tojson }},
+    worker: {{ url_for('file_transfer.static', filename='file_transfer_worker.js')|tojson }},
 };
 </script>
 <script src="{{ url_for('file_transfer.static', filename='file_transfer.js') }}"></script>

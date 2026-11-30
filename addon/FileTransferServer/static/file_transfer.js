@@ -1,4 +1,4 @@
-/* File Transfer addon — chunked, resumable background uploads. */
+/* File Transfer addon — parallel, resumable background uploads. */
 (function () {
     'use strict';
 
@@ -8,12 +8,15 @@
     const LS_JOB = 'vm_ft_active_job';
     const DB_NAME = 'vm_file_transfer';
     const DB_STORE = 'blobs';
+    // Big videos must not be copied into IndexedDB: a phone cannot afford a
+    // second 80 GB copy of a 20-file selection. Only small files are cached.
+    const SOURCE_CACHE_LIMIT = 64 * 1024 * 1024;
 
     let chosenFiles = [];
     let activeJob = null;
     let lastDetectedFolder = '';
     let folderEdited = false;
-    let runToken = 0;
+    let worker = null;
     let lastSample = { bytes: 0, time: 0, speed: 0 };
     let lastDomUpdate = 0;
     let lastRenderedStatus = '';
@@ -67,7 +70,7 @@
         return template.replace('__job__', encodeURIComponent(jobId));
     }
 
-    /* --- IndexedDB: keeps File objects available after a page refresh --- */
+    /* --- IndexedDB: only small files are cached across a page reload --- */
 
     function requestDone(request) {
         return new Promise((resolve, reject) => {
@@ -138,6 +141,16 @@
         }
     }
 
+    function namedBlob(blob, fileState) {
+        if (!blob) return null;
+        if (blob.name === fileState.name && blob.size === fileState.size) return blob;
+        try {
+            return new File([blob], fileState.name, { type: fileState.type || '' });
+        } catch (_) {
+            return null;
+        }
+    }
+
     /* --- Settings --- */
 
     function applyConfig(config) {
@@ -145,6 +158,12 @@
         $('collision').value = config.collision || 'rename';
         $('preserveStructure').checked = Boolean(config.preserve_structure);
         $('maxFileSize').value = String(Math.round((config.max_file_size || 0) / 1048576));
+        const min = Number(config.min_parallel) || 1;
+        const max = Number(config.max_parallel) || 8;
+        const parallel = Math.min(max, Math.max(min, Number(config.parallel) || 3));
+        $('parallel').value = String(parallel);
+        $('parallel').min = String(min);
+        $('parallel').max = String(max);
     }
 
     async function loadConfig() {
@@ -167,6 +186,13 @@
             setStatus($('configStatus'), 'Invalid file size limit', 'error');
             return;
         }
+        const parallel = Number($('parallel').value);
+        const min = Number($('parallel').min) || 1;
+        const max = Number($('parallel').max) || 8;
+        if (!Number.isInteger(parallel) || parallel < min || parallel > max) {
+            setStatus($('configStatus'), `Parallel streams must be ${min}–${max}`, 'error');
+            return;
+        }
 
         $('saveConfig').disabled = true;
         try {
@@ -178,6 +204,7 @@
                     max_file_size: Math.round(mb * 1048576),
                     preserve_structure: $('preserveStructure').checked,
                     collision: $('collision').value,
+                    parallel: parallel,
                 }),
             });
             applyConfig(result.config);
@@ -266,9 +293,9 @@
         $('progressBytes').textContent = '0 B / 0 B';
     }
 
-    function updateProgress(status) {
+    function updateProgress(status, activeNames) {
         const percent = Number(status.percent) || 0;
-        const bytes = Number(status.received_bytes) || 0;
+        const bytes = Math.max(Number(status.received_bytes) || 0, lastSample.bytes);
         const now = performance.now();
 
         if (bytes > lastSample.bytes && now > lastSample.time) {
@@ -294,10 +321,20 @@
             : '—';
         $('progressBytes').textContent = `${fmtBytes(bytes)} / ${fmtBytes(status.total_bytes)}`;
 
-        const current = status.files.find(f => f.status === 'pending' || f.status === 'uploading');
-        $('progressFile').textContent = current
-            ? `${current.name} · ${current.index + 1}/${status.files.length}`
-            : 'All files handled';
+        const names = activeNames || [];
+        const pending = status.files.filter(f =>
+            (f.status === 'pending' || f.status === 'uploading') && f.received < f.size);
+        if (names.length) {
+            const label = names.length > 2
+                ? `${names.slice(0, 2).join(', ')} +${names.length - 2}`
+                : names.join(', ');
+            $('progressFile').textContent = `${names.length} in parallel · ${label}`;
+        } else if (pending.length) {
+            const current = pending[0];
+            $('progressFile').textContent = `${current.name} · ${current.index + 1}/${status.files.length}`;
+        } else {
+            $('progressFile').textContent = 'All files handled';
+        }
         $('progressTitle').textContent = status.status === 'uploading'
             ? 'Uploading…'
             : status.status === 'cancelled'
@@ -307,69 +344,85 @@
                     : 'Finalizing…';
     }
 
-    /* --- Chunked upload --- */
+    /* --- Upload workers --- */
 
-    async function sendChunk(jobId, fileIndex, chunkIndex, blob) {
-        const started = performance.now();
-        const response = await fetch(jobUrl(FT_API.jobChunk, jobId), {
-            method: 'POST',
-            headers: {
-                'X-File-Index': String(fileIndex),
-                'X-Chunk-Index': String(chunkIndex),
-            },
-            body: blob,
-        });
-        const networkMs = performance.now() - started;
-        let data = {};
+    function ensureWorker() {
+        if (worker) return worker;
         try {
-            data = await response.json();
-        } catch (_) {
-            /* ignore */
+            worker = new Worker(FT_API.worker);
+        } catch (e) {
+            setStatus($('uploadStatus'), 'Background upload is unavailable: ' + e.message, 'error');
+            return null;
         }
-        if (timingsEnabled()) {
-            console.log(`[FT] chunk ${fileIndex}:${chunkIndex} network=${Math.round(networkMs)}ms ` +
-                `parse=${Math.round(performance.now() - started - networkMs)}ms`);
-        }
-        if (!response.ok) {
-            const error = new Error(data.error || `${response.status} ${response.statusText}`);
-            error.status = response.status;
-            throw error;
-        }
-        return data;
+        worker.onmessage = event => handleWorkerMessage(event.data || {});
+        worker.onerror = event => {
+            setStatus($('uploadStatus'), 'Background upload error: ' + (event.message || 'unknown'), 'error');
+        };
+        worker.postMessage({ type: 'config', api: FT_API, timings: timingsEnabled() });
+        return worker;
     }
 
-    function matchingLocalFile(fileState) {
-        const file = chosenFiles[fileState.index];
-        return file && file.name === fileState.name && file.size === fileState.size ? file : null;
+    function showResumePrompt(message) {
+        const names = message.names || [];
+        const label = names.length
+            ? (names.length > 3
+                ? `${names.slice(0, 3).join(', ')} +${names.length - 3}`
+                : names.join(', '))
+            : 'selected files';
+        $('resumeText').textContent =
+            `Select ${message.indexes.length} file(s) again to continue: ${label}`;
+        $('resumeBtn').textContent = 'Select files';
+        $('resumePrompt').hidden = false;
+        $('uploadBtn').disabled = true;
     }
 
-    function applyChunkResult(state, fileState, result, sentBytes) {
-        const received = Number(result.received);
-        const chunks = Number(result.chunks_received);
-        fileState.received = Number.isFinite(received) ? received : fileState.received + sentBytes;
-        fileState.chunks_received = Number.isFinite(chunks) ? chunks : fileState.chunks_received + 1;
-        if (result.file_status) fileState.status = result.file_status;
-        if (result.status) state.status = result.status;
+    function hideResumePrompt() {
+        $('resumePrompt').hidden = true;
+    }
 
-        const total = Number(result.received_bytes);
-        state.received_bytes = Number.isFinite(total) ? total : Number(state.received_bytes || 0) + sentBytes;
-        if (Number.isFinite(Number(result.percent))) state.percent = Number(result.percent);
+    function handleWorkerMessage(message) {
+        if (message.type === 'progress') {
+            updateProgress(message.status, message.activeNames);
+        } else if (message.type === 'status') {
+            setStatus($('uploadStatus'), message.message, message.kind || '');
+        } else if (message.type === 'retry') {
+            setStatus($('uploadStatus'), message.message, 'error');
+        } else if (message.type === 'missing') {
+            showResumePrompt(message);
+            setStatus($('uploadStatus'),
+                'The tab was restarted. Select the same files again to resume from the server.', 'error');
+        } else if (message.type === 'sources_ok') {
+            hideResumePrompt();
+            if (activeJob) setStatus($('uploadStatus'), 'Uploading in the background. You can leave this page.', 'ok');
+        } else if (message.type === 'finished') {
+            finishJob(message.status);
+        } else if (message.type === 'cancelled') {
+            cancelComplete();
+        } else if (message.type === 'expired') {
+            sessionExpired();
+        } else if (message.type === 'error') {
+            setStatus($('uploadStatus'), 'Upload error: ' + message.message, 'error');
+        }
+    }
+
+    function cleanupJobStorage(jobId) {
+        if (!jobId) return Promise.resolve();
+        return dbDeletePrefix(jobId + ':').catch(() => {});
     }
 
     async function finishJob(status, silentRestore) {
-        runToken++;
         const jobId = activeJob ? activeJob.id : (status && status.job_id);
         activeJob = null;
-        if (jobId) {
-            try {
-                await dbDeletePrefix(jobId + ':');
-            } catch (_) {
-                /* storage cleanup is best effort */
-            }
+        if (worker) worker.postMessage({ type: 'stop' });
+        await cleanupJobStorage(jobId);
+        try {
             localStorage.removeItem(LS_JOB);
+        } catch (_) {
+            /* ignore */
         }
 
         hideProgress();
+        hideResumePrompt();
         $('fileInput').value = '';
         $('folderInput').value = '';
         $('folderName').value = '';
@@ -400,134 +453,62 @@
         refreshHistory();
     }
 
+    async function cancelComplete() {
+        const jobId = activeJob ? activeJob.id : null;
+        activeJob = null;
+        hideProgress();
+        hideResumePrompt();
+        await cleanupJobStorage(jobId);
+        try {
+            localStorage.removeItem(LS_JOB);
+        } catch (_) {
+            /* ignore */
+        }
+        $('fileInput').value = '';
+        $('folderInput').value = '';
+        chosenFiles = [];
+        selectionUpdate();
+        $('uploadBtn').disabled = true;
+        setStatus($('uploadStatus'), 'Upload cancelled.', 'error');
+        refreshHistory();
+    }
+
     async function cancelUpload() {
         if (!activeJob) return;
         const jobId = activeJob.id;
-        runToken++;
-        activeJob = null;
+        if (worker) worker.postMessage({ type: 'stop' });
+        setStatus($('uploadStatus'), 'Cancelling…');
         try {
             await api(jobUrl(FT_API.jobCancel, jobId), { method: 'POST' });
         } catch (_) {
             /* the job may already have finished */
         }
-        try {
-            await dbDeletePrefix(jobId + ':');
-        } catch (_) {
-            /* ignore */
-        }
-        localStorage.removeItem(LS_JOB);
-        hideProgress();
-        $('uploadBtn').disabled = true;
-        setStatus($('uploadStatus'), 'Upload cancelled.', 'error');
+        await cancelComplete();
     }
 
     async function sessionExpired() {
         activeJob = null;
-        localStorage.removeItem(LS_JOB);
+        if (worker) worker.postMessage({ type: 'stop' });
+        try {
+            localStorage.removeItem(LS_JOB);
+        } catch (_) {
+            /* ignore */
+        }
         hideProgress();
+        hideResumePrompt();
         setStatus($('uploadStatus'), 'Upload session expired on the server.', 'error');
     }
 
-    async function runJob(job, initialState) {
-        const token = ++runToken;
-        let state = initialState;
-        if (!state) {
-            try {
-                state = await api(jobUrl(FT_API.jobStatus, job.id));
-            } catch (e) {
-                if (e.status === 404) {
-                    await sessionExpired();
-                    return;
-                }
-                setStatus($('uploadStatus'), 'Connection lost: ' + e.message, 'error');
-                await delay(1000);
-            }
-            if (!state) return;
-        }
-        resetSpeed(state.received_bytes);
-
-        while (token === runToken && activeJob && activeJob.id === job.id) {
-            updateProgress(state);
-            if (state.status !== 'uploading') {
-                await finishJob(state);
-                return;
-            }
-
-            // The chunk response already carries the new counters: no GET /status
-            // round trip is needed before every chunk any more.
-            const next = state.files.find(f =>
-                (f.status === 'pending' || f.status === 'uploading') && f.received < f.size);
-            if (!next) {
-                await delay(250);
-                try {
-                    state = await api(jobUrl(FT_API.jobStatus, job.id));
-                } catch (e) {
-                    if (e.status === 404) {
-                        await sessionExpired();
-                        return;
-                    }
-                }
-                continue;
-            }
-
-            const blobStarted = performance.now();
-            let blob = matchingLocalFile(next);
-            let source = blob ? 'memory' : 'indexeddb';
-            if (!blob) {
-                try {
-                    blob = await dbGet(`${job.id}:${next.index}`);
-                } catch (_) {
-                    /* no stored copy — the file is gone */
-                }
-            }
-            if (timingsEnabled()) {
-                console.log(`[FT] blob ${next.index}: ${source}, ${Math.round(performance.now() - blobStarted)}ms`);
-            }
-            if (!blob) {
-                setStatus($('uploadStatus'),
-                    'Selected files are no longer available in this browser. Please select them again.',
-                    'error');
-                await cancelUpload();
-                return;
-            }
-
-            const chunkSize = Number(state.chunk_size) || job.chunk_size;
-            const from = next.chunks_received * chunkSize;
-            if (from >= blob.size) {
-                await delay(200);
-                continue;
-            }
-            const to = Math.min(from + chunkSize, blob.size);
-            try {
-                const result = await sendChunk(job.id, next.index, next.chunks_received, blob.slice(from, to));
-                applyChunkResult(state, next, result, to - from);
-                if (state.status !== 'uploading') {
-                    try {
-                        state = await api(jobUrl(FT_API.jobStatus, job.id));
-                    } catch (_) {
-                        /* the light response still holds the final counters */
-                    }
-                }
-            } catch (e) {
-                if (e.status === 404) {
-                    await sessionExpired();
-                    return;
-                }
-                setStatus($('uploadStatus'), 'Retrying: ' + e.message, 'error');
-                if (e.status === 409) {
-                    try {
-                        state = await api(jobUrl(FT_API.jobStatus, job.id));
-                    } catch (_) {
-                        /* keep the local counters and retry */
-                    }
-                }
-                await delay(900);
-            }
-        }
+    function cacheSmallFiles(job) {
+        chosenFiles.forEach((file, index) => {
+            if (file.size > SOURCE_CACHE_LIMIT) return;
+            dbPut(`${job.id}:${index}`, file).catch(() => {});
+        });
     }
 
     async function startUpload() {
         if (!chosenFiles.length || activeJob) return;
+        const parallel = Math.min(8, Math.max(1, Number($('parallel').value) || 3));
         $('uploadBtn').disabled = true;
         setStatus($('uploadStatus'), 'Starting upload…');
 
@@ -550,38 +531,49 @@
             const start = await api(FT_API.uploadStart, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ files: files, folder: folder }),
+                body: JSON.stringify({ files: files, folder: folder, parallel: parallel }),
             });
-            const job = { id: start.job_id, chunk_size: start.chunk_size, files: files };
+            const job = {
+                id: start.job_id,
+                chunk_size: start.chunk_size,
+                parallel: start.parallel || parallel,
+                files: files,
+            };
             activeJob = job;
-            localStorage.setItem(LS_JOB, JSON.stringify(job));
-
-            for (let i = 0; i < chosenFiles.length; i++) {
-                try {
-                    await dbPut(`${job.id}:${i}`, chosenFiles[i]);
-                } catch (_) {
-                    /* uploading still works while this tab stays open */
-                }
+            try {
+                localStorage.setItem(LS_JOB, JSON.stringify(job));
+            } catch (_) {
+                /* resume info is best effort */
             }
+            cacheSmallFiles(job);
 
+            const backgroundWorker = ensureWorker();
+            if (!backgroundWorker) {
+                $('uploadBtn').disabled = !chosenFiles.length;
+                return;
+            }
             resetSpeed(0);
             showProgress();
-            setStatus($('uploadStatus'), 'Uploading in the background. You can refresh this page.');
-            const status = await api(jobUrl(FT_API.jobStatus, job.id));
-            updateProgress(status);
-            if (status.status !== 'uploading') {
-                await finishJob(status);
-            } else {
-                runJob(job, status);
-            }
+            hideResumePrompt();
+            setStatus($('uploadStatus'), 'Uploading in the background. You can leave this page.', 'ok');
+            backgroundWorker.postMessage({
+                type: 'start',
+                job: job,
+                files: chosenFiles.map((file, index) => ({ index: index, file: file })),
+            });
         } catch (e) {
             setStatus($('uploadStatus'), 'Could not start upload: ' + e.message, 'error');
             $('uploadBtn').disabled = !chosenFiles.length;
         }
     }
 
+    function needsSource(fileState) {
+        return (fileState.status === 'pending' || fileState.status === 'uploading') &&
+            Number(fileState.received) < Number(fileState.size);
+    }
+
     async function restoreActiveJob() {
-        const raw = localStorage.getItem(LS_JOB);
+        const raw = localStorage.getItem('vm_ft_active_job');
         if (!raw) return;
 
         let job = null;
@@ -606,18 +598,72 @@
                     status.status === 'completed' ? 'ok' : '');
                 return;
             }
+
             activeJob = job;
             resetSpeed(status.received_bytes);
             showProgress();
             updateProgress(status);
-            setStatus($('uploadStatus'), 'Upload resumed in the background.');
-            runJob(job, status);
+            setStatus($('uploadStatus'), 'Resuming upload in the background…');
+
+            const sources = [];
+            for (let i = 0; i < job.files.length; i++) {
+                if (!status.files[i] || !needsSource(status.files[i])) continue;
+                try {
+                    const blob = await dbGet(`${job.id}:${i}`);
+                    const file = namedBlob(blob, status.files[i]);
+                    if (file) sources.push({ index: i, file: file });
+                } catch (_) {
+                    /* large files are not cached — the user can reselect them */
+                }
+            }
+
+            const backgroundWorker = ensureWorker();
+            if (!backgroundWorker) return;
+            backgroundWorker.postMessage({
+                type: 'start',
+                job: job,
+                initialState: status,
+                files: sources,
+            });
         } catch (e) {
             if (e.status === 404) {
                 localStorage.removeItem(LS_JOB);
                 setStatus($('uploadStatus'), 'Previous upload session is no longer available.', 'error');
             }
         }
+    }
+
+    function matchesFileMeta(file, meta) {
+        if (file.name !== meta.name || file.size !== meta.size) return false;
+        const relative = String(file.webkitRelativePath || file.name)
+            .replace(/\\/g, '/').split('/').filter(Boolean);
+        const parts = String(meta.path || meta.name)
+            .replace(/\\/g, '/').split('/').filter(Boolean);
+        if (parts.length <= 1) return true;
+        if (relative.length < parts.length) return false;
+        return parts.every((part, i) =>
+            relative[relative.length - parts.length + i].toLowerCase() === part.toLowerCase());
+    }
+
+    function resumeWithSelectedFiles() {
+        if (!activeJob || !worker) return;
+        const selected = [...$('resumeInput').files];
+        const used = new Set();
+        const sources = [];
+        activeJob.files.forEach((meta, index) => {
+            const match = selected.find(file => !used.has(file) && matchesFileMeta(file, meta));
+            if (match) {
+                used.add(match);
+                sources.push({ index: index, file: match });
+            }
+        });
+        $('resumeInput').value = '';
+        if (!sources.length) {
+            setStatus($('uploadStatus'), 'None of the selected files matched this upload.', 'error');
+            return;
+        }
+        setStatus($('uploadStatus'), `Attached ${sources.length} file(s), resuming from the server.`);
+        worker.postMessage({ type: 'sources', files: sources });
     }
 
     /* --- History --- */
@@ -685,6 +731,16 @@
     $('folderName').addEventListener('input', () => {
         folderEdited = true;
         selectionUpdate();
+    });
+    $('resumeBtn').addEventListener('click', () => $('resumeInput').click());
+    $('resumeInput').addEventListener('change', resumeWithSelectedFiles);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && activeJob && worker) {
+            worker.postMessage({ type: 'sync' });
+        }
+    });
+    window.addEventListener('pageshow', () => {
+        if (activeJob && worker) worker.postMessage({ type: 'sync' });
     });
 
     loadConfig();
