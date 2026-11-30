@@ -127,7 +127,7 @@ python make_release.py --no-release
 Результат локальной сборки:
 
 ```
-dist\VideoManager\VideoManager.exe     <- лаунчер
+dist\VideoManager\VideoManager-Launcher.exe     <- лаунчер
 dist\VideoManager\_internal\...        <- библиотеки, шаблоны, _dop (ffmpeg и т.д.)
 ```
 
@@ -161,9 +161,9 @@ python make_release.py
    появляется кнопка **Update to vX.Y.Z** и в лог пишется версия.
 3. По нажатию:
    - скачивается zip (с прогрессом в лог-панели);
-   - распаковывается во временную папку, проверяется наличие `VideoManager.exe`;
+   - распаковывается во временную папку, проверяется наличие `VideoManager-Launcher.exe`;
    - создаётся `%TEMP%\vm_update.bat`, который: ждёт 2 с → `taskkill` лаунчера →
-     `robocopy /E /IS /IT` поверх папки exe → запускает `VideoManager.exe` заново.
+     `robocopy /E /IS /IT` поверх папки exe → запускает `VideoManager-Launcher.exe` заново.
 4. Логи установки: лог-панель лаунчера + `%TEMP%\vm_update.log`.
 
 Данные (`.db`, кэши, настройки) лежат рядом с exe и **не удаляются** — robocopy

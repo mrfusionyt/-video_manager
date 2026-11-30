@@ -85,8 +85,8 @@ jobs:
       - name: Verify exe, pack release zip and checksum
         shell: pwsh
         run: |
-          if (-not (Test-Path "dist/VideoManager/VideoManager.exe")) {
-            throw "dist/VideoManager/VideoManager.exe is missing"
+          if (-not (Test-Path "dist/VideoManager/VideoManager-Launcher.exe")) {
+            throw "dist/VideoManager/VideoManager-Launcher.exe is missing"
           }
           python make_release.py --no-release
           $asset = "VideoManager-v${{ steps.ver.outputs.version }}-win64-onedir.zip"

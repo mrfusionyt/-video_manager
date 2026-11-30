@@ -51,7 +51,7 @@ if errorlevel 1 (
 echo.
 echo ===================================================
 echo  BUILD OK
-echo  EXE: %HERE%dist\VideoManager\VideoManager.exe
+echo  EXE: %HERE%dist\VideoManager\VideoManager-Launcher.exe
 echo ===================================================
 echo.
 echo Next step:  python make_release.py

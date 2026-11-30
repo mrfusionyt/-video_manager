@@ -36,7 +36,7 @@ from addon.photo_classifier import state as pv_state
 # =====================================================================
 # UPDATE SETTINGS
 # =====================================================================
-CURRENT_VERSION = '1.0.22'
+CURRENT_VERSION = '1.0.23'
 GITHUB_USER = 'mrfusionyt'
 GITHUB_REPO = '-video_manager'
 AUTO_UPDATE_INTERVAL = 3600       # seconds between automatic checks
@@ -713,13 +713,17 @@ def trigger_update():
 
 
 def _find_payload_root(folder):
-    """Zip may contain either files at root or a single top-level directory."""
-    exe_name = 'VideoManager.exe'
-    if os.path.isfile(os.path.join(folder, exe_name)):
+    """Zip may contain files at root or a single top-level directory.
+
+    Accept both the current launcher name and the legacy one so updates from
+    older releases keep working.
+    """
+    exe_names = ('VideoManager-Launcher.exe', 'VideoManager.exe')
+    if any(os.path.isfile(os.path.join(folder, name)) for name in exe_names):
         return folder
     subdirs = [d for d in os.listdir(folder) if os.path.isdir(os.path.join(folder, d))]
     for d in subdirs:
-        if os.path.isfile(os.path.join(folder, d, exe_name)):
+        if any(os.path.isfile(os.path.join(folder, d, name)) for name in exe_names):
             return os.path.join(folder, d)
     return folder
 
@@ -788,10 +792,11 @@ def download_and_update(download_url, target_version=None, auto=False,
                       progress_state='active', progress_detail='Verifying package...')
 
         src_root = _find_payload_root(update_dir)
-        if not os.path.isfile(os.path.join(src_root, 'VideoManager.exe')):
-            raise RuntimeError('VideoManager.exe not found inside the update archive')
+        if not any(os.path.isfile(os.path.join(src_root, name))
+                   for name in ('VideoManager-Launcher.exe', 'VideoManager.exe')):
+            raise RuntimeError('Launcher exe not found inside the update archive')
 
-        target_exe = os.path.join(target_dir, 'VideoManager.exe')
+        target_exe = os.path.join(target_dir, 'VideoManager-Launcher.exe')
         bat_path = os.path.join(tmp, 'vm_update.bat')
         log_path = os.path.join(tmp, 'vm_update.log')
         pid = os.getpid()
@@ -833,6 +838,7 @@ if not exist "%TARGET%" mkdir "%TARGET%"
 echo [%DATE% %TIME%] closing running VideoManager instances >> "%LOG%"
 rem The updating process is gone, but another launcher/service instance may
 rem still hold the destination exe and DLLs. Close all of them before copying.
+taskkill /F /IM VideoManager-Launcher.exe >> "%LOG%" 2>&1
 taskkill /F /IM VideoManager.exe >> "%LOG%" 2>&1
 ping -n 3 127.0.0.1 >nul
 
@@ -848,7 +854,7 @@ robocopy "%SRC%" "%TARGET%" /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP
 set "RC=%ERRORLEVEL%"
 if %RC% GEQ 8 goto rollback
 if not exist "%EXE%" (
-  echo [%DATE% %TIME%] VideoManager.exe missing after copy, rolling back >> "%LOG%"
+  echo [%DATE% %TIME%] VideoManager-Launcher.exe missing after copy, rolling back >> "%LOG%"
   goto rollback
 )
 

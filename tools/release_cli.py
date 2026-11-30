@@ -143,7 +143,7 @@ def build_exe(fast=False):
     if rc != 0:
         raise SystemExit(f'PyInstaller failed (exit code {rc})')
 
-    exe = ROOT / 'dist' / 'VideoManager' / 'VideoManager.exe'
+    exe = ROOT / 'dist' / 'VideoManager' / 'VideoManager-Launcher.exe'
     if not exe.is_file():
         raise SystemExit(f'build finished but {exe} is missing')
     log(f'[*] build OK in {time.time() - started:.0f}s: {exe}')
@@ -213,9 +213,9 @@ def main():
     log(f'[*] target: {user}/{repo}  {tag}')
 
     if args.skip_build:
-        exe = ROOT / 'dist' / 'VideoManager' / 'VideoManager.exe'
+        exe = ROOT / 'dist' / 'VideoManager' / 'VideoManager-Launcher.exe'
         if not exe.is_file():
-            raise SystemExit('--skip-build given but dist/VideoManager/VideoManager.exe is missing')
+            raise SystemExit('--skip-build given but dist/VideoManager/VideoManager-Launcher.exe is missing')
         log(f'[*] reusing build: {exe}')
     else:
         build_exe(fast=args.fast)

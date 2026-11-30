@@ -1,7 +1,7 @@
 """Build a GitHub release (onedir zip + exe) for VideoManager.
 
 The archive contains the PyInstaller onedir layout
-(dist/VideoManager/VideoManager.exe + _internal) so the launcher can download,
+(dist/VideoManager/VideoManager-Launcher.exe + _internal) so the launcher can download,
 extract, copy over itself and restart the service.
 
 Usage
@@ -65,7 +65,7 @@ def build_zip(version):
         print(f'ERROR: {DIST_DIR} not found.')
         print('Build the exe first:  python -m PyInstaller --noconfirm --clean VideoManager.spec')
         sys.exit(1)
-    exe = os.path.join(DIST_DIR, 'VideoManager.exe')
+    exe = os.path.join(DIST_DIR, 'VideoManager-Launcher.exe')
     if not os.path.isfile(exe):
         print(f'ERROR: {exe} not found — the onedir build is incomplete.')
         sys.exit(1)

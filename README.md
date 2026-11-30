@@ -2,7 +2,7 @@
 
 Локальное приложение для управления коллекцией видео и фотографий: сканирование папок, каталог в SQLite, категории, артисты, плейлисты, поиск дубликатов, скачивание с YouTube/Instagram и автообновление с GitHub.
 
-Готовая сборка — **Windows x64, onedir**: `VideoManager.exe` и папка `_internal` рядом с ним. Внешний сервер и аккаунт не нужны.
+Готовая сборка — **Windows x64, onedir**: `VideoManager-Launcher.exe` и папка `_internal` рядом с ним. Внешний сервер и аккаунт не нужны.
 
 > **Точка входа готового приложения — `launcher.py`.**<br>
 > `app.py` — только Flask-приложение без окна, трея и проверки обновлений.
@@ -26,11 +26,11 @@
 
 1. На странице [Releases](https://github.com/mrfusionyt/-video_manager/releases) скачай `VideoManager-vX.Y.Z-win64-onedir.zip`.
 2. Распакуй архив в отдельную папку, например `C:\VideoManager`.
-3. Запусти `VideoManager.exe`.
+3. Запусти `VideoManager-Launcher.exe`.
 4. В окне лаунчера нажми **Open Browser** или открой показанный адрес вида `http://127.0.0.1:5000`.
 5. Закрытие окна сворачивает приложение в трей; выход — через иконку в трее.
 
-> Не запускай `.exe` прямо из архива: рядом должны остаться `VideoManager.exe` и `_internal\`, включая `_internal\_dop\`.
+> Не запускай `.exe` прямо из архива: рядом должны остаться `VideoManager-Launcher.exe` и `_internal\`, включая `_internal\_dop\`.
 
 ### Телефон на Android
 
@@ -87,7 +87,7 @@ python tools\fetch_dop.py
 | Что | Где |
 |---|---|
 | База `videos.db`, `config.json`, `folder_covers.json`, настройки File Transfer | `%APPDATA%\VideoManager\` |
-| Кэши сканирования и дубликатов (`scan_cache.json`, `probe_cache.json`, `duplicates_cache.json`, `hash_cache.db`) | рядом с исходниками или рядом с `VideoManager.exe` |
+| Кэши сканирования и дубликатов (`scan_cache.json`, `probe_cache.json`, `duplicates_cache.json`, `hash_cache.db`) | рядом с исходниками или рядом с `VideoManager-Launcher.exe` |
 | Загрузки, cookies и профили Instagram | `addon\instagram_downloader\downloads\`, `cookies\`, `sessions\`, `browser_profile\` |
 | Загрузки YouTube | `addon\youtube_downloader\downloads\` |
 | Временные чанки File Transfer | `%APPDATA%\VideoManager\file_transfer_jobs\` |
@@ -195,8 +195,8 @@ python make_release.py --no-release
 
 1. Лаунчер через ~3 секунды после старта и далее **раз в час** спрашивает `releases/latest` репозитория `mrfusionyt/-video_manager`. Кнопка `Check Updates` запускает проверку немедленно.
 2. Версии сравниваются по числам: `1.0.10 > 1.0.9`. При наличии новой версии это сразу видно в лаунчере: статус `Update vX.Y.Z available!` → `Downloading vX.Y.Z: N%` → `Installing vX.Y.Z...`, всё дублируется в живой лог.
-3. Нажимать кнопку **не нужно**: zip скачивается автоматически, распаковывается во временную папку, проверяется наличие `VideoManager.exe`. Кнопка остаётся только как `Retry update` на случай ошибки.
-4. Отдельный bat-скрипт дожидается выхода лаунчера, копирует файлы через `robocopy` в `C:\!video_manager` и перезапускает `VideoManager.exe`. Так сервер и окно поднимаются уже на новой версии.
+3. Нажимать кнопку **не нужно**: zip скачивается автоматически, распаковывается во временную папку, проверяется наличие `VideoManager-Launcher.exe`. Кнопка остаётся только как `Retry update` на случай ошибки.
+4. Отдельный bat-скрипт дожидается выхода лаунчера, копирует файлы через `robocopy` в `C:\!video_manager` и перезапускает `VideoManager-Launcher.exe`. Так сервер и окно поднимаются уже на новой версии.
 5. Папку установки можно переопределить переменной `VIDEOMANAGER_INSTALL_DIR`; если `C:\!video_manager` недоступна для записи, используется папка запущенного `.exe`.
 6. База, конфиг и кэши не удаляются — обновляются только файлы из архива.
 
