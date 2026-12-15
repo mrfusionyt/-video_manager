@@ -49,7 +49,38 @@
 
     var video = null;
 
-    var playerState = { volume: 1.0, muted: false, rate: 1.0, loop: false };
+    var PLAYER_PREFS_KEY = 'vm_player_prefs_v1';
+    var playerState = (function () {
+        var state = { volume: 1.0, muted: false, rate: 1.0, loop: false };
+        try {
+            var raw = localStorage.getItem(PLAYER_PREFS_KEY);
+            if (raw) {
+                var saved = JSON.parse(raw);
+                if (saved && typeof saved === 'object') {
+                    if (typeof saved.volume === 'number' && isFinite(saved.volume)) {
+                        state.volume = Math.min(1, Math.max(0, saved.volume));
+                    }
+                    if (typeof saved.muted === 'boolean') state.muted = saved.muted;
+                    if (typeof saved.rate === 'number' && isFinite(saved.rate) && saved.rate > 0) {
+                        state.rate = saved.rate;
+                    }
+                    if (typeof saved.loop === 'boolean') state.loop = saved.loop;
+                }
+            }
+        } catch (e) {}
+        return state;
+    })();
+
+    function persistPlayerState() {
+        try {
+            localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify({
+                volume: playerState.volume,
+                muted: playerState.muted,
+                rate: playerState.rate,
+                loop: playerState.loop
+            }));
+        } catch (e) {}
+    }
 
     function buildWatchQuery() {
         var parts = ['profile=' + encodeURIComponent(CURRENT_PROFILE)];
@@ -217,7 +248,10 @@
         var videoEl = document.createElement('video');
         videoEl.className = 'vp-video';
         var isCurrent = feedIndex === currentFeedIndex;
-        videoEl.preload = isCurrent ? 'auto' : 'metadata';
+        // Do not preload previous slide at all; preload next metadata lightly.
+        if (isCurrent) videoEl.preload = 'auto';
+        else if (feedIndex === currentFeedIndex + 1) videoEl.preload = 'metadata';
+        else videoEl.preload = 'none';
         videoEl.setAttribute('playsinline', '');
         videoEl.setAttribute('webkit-playsinline', '');
         videoEl.setAttribute('muted', '');
@@ -364,10 +398,12 @@
         vpStrip.innerHTML = '';
         for (var m = 0; m < want.length; m++) {
             var entry = slideMap.get(want[m]);
-            // Only the active slide should aggressively preload; neighboring
-            // slides keep metadata/light buffering to avoid 3-way bandwidth
-            // contention on slower LAN/Wi-Fi.
-            entry.video.preload = (entry.feedIndex === currentFeedIndex) ? 'auto' : 'metadata';
+            // Active slide gets full preload. Only the next slide gets light
+            // metadata preload; previous is not preloaded to avoid 3-way
+            // bandwidth contention on slower LAN/Wi-Fi.
+            var isCurrent = entry.feedIndex === currentFeedIndex;
+            var isNext = entry.feedIndex === currentFeedIndex + 1;
+            entry.video.preload = isCurrent ? 'auto' : (isNext ? 'metadata' : 'none');
             vpStrip.appendChild(entry.slide);
         }
 
@@ -379,6 +415,19 @@
         }
     }
 
+    function warmNextSlide() {
+        var next = slideMap.get(currentFeedIndex + 1);
+        if (!next || !next.video) return;
+        // Start buffering next only after current is comfortably playing.
+        if (next.video.preload !== 'auto') next.video.preload = 'auto';
+        try {
+            // Nudge browser to actually fetch when preload was upgraded.
+            if (next.video.networkState === HTMLMediaElement.NETWORK_IDLE && next.video.readyState < 2) {
+                next.video.load();
+            }
+        } catch (e) {}
+    }
+
     function applyPlayerStateToVideo(el) {
         if (!el) return;
         el.volume = playerState.volume;
@@ -387,6 +436,38 @@
         el.loop = playerState.loop;
         if (isMirrored) el.style.transform = 'scaleX(-1)';
         else el.style.transform = '';
+    }
+
+    function syncMuteUi(muted) {
+        var isMuted = (typeof muted === 'boolean') ? muted : !!playerState.muted;
+        if (muteIcon) {
+            muteIcon.src = isMuted ? ICON_MUTE : ICON_UNMUTE;
+            muteIcon.alt = isMuted ? 'Mute' : 'Unmute';
+        }
+    }
+
+    function playWithAudioFallback(el) {
+        if (!el) return Promise.resolve();
+        applyPlayerStateToVideo(el);
+        var p;
+        try { p = el.play(); } catch (e) { p = null; }
+        if (p && typeof p.then === 'function') {
+            return p.catch(function () {
+                // Autoplay with sound can be blocked by browser policy.
+                // Mute only this playback attempt, keep user's preference.
+                if (!el.muted && playerState.muted === false) {
+                    el._vmMuteFallback = true;
+                    el.muted = true;
+                    syncMuteUi(true);
+                    try {
+                        var p2 = el.play();
+                        if (p2 && typeof p2.catch === 'function') p2.catch(function () {});
+                        return p2;
+                    } catch (e2) {}
+                }
+            });
+        }
+        return Promise.resolve();
     }
 
     function navigateToVideo(direction) {
@@ -420,11 +501,11 @@
         playerState.muted = currentEntry.video.muted;
         playerState.rate = currentEntry.video.playbackRate;
         playerState.loop = currentEntry.video.loop;
+        persistPlayerState();
 
-        targetEntry.video.muted = true;
-        targetEntry.video.volume = playerState.volume;
-        targetEntry.video.playbackRate = playerState.rate;
+        applyPlayerStateToVideo(targetEntry.video);
         try { targetEntry.video.currentTime = 0; } catch (e) {}
+        // Mute the outgoing slide to avoid double-audio during the transition.
         currentEntry.video.muted = true;
 
         var ready = new Promise(function (resolve) {
@@ -444,7 +525,7 @@
         });
 
         ready.then(function () {
-            targetEntry.video.play().catch(function () {});
+            playWithAudioFallback(targetEntry.video);
             requestAnimationFrame(function () {
                 vpStrip.style.transition = 'transform ' + FEED_DURATION + 'ms ' + FEED_EASING;
                 vpStrip.style.transform = 'translate3d(0, ' + (-targetPos * 100) + '%, 0)';
@@ -480,8 +561,7 @@
         if (newEntry) {
             video = newEntry.video;
             applyPlayerStateToVideo(video);
-            video.muted = playerState.muted;
-            video.play().catch(function () {});
+            playWithAudioFallback(video);
         }
 
         window.history.pushState(
@@ -490,8 +570,8 @@
             '/watch/' + currentVideoId + '?' + buildWatchQuery()
         );
 
-        updateScrubSrc(currentVideoId);
-        updateMobileScrubSrc(currentVideoId);
+        // Scrub preview sources are loaded lazily on first scrub/hover to avoid
+        // competing with the main video stream.
 
         fetch('/watch/' + currentVideoId + '?' + buildWatchQuery(), {
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
@@ -883,7 +963,7 @@
     function togglePlay() {
         if (!video) return;
         if (video.paused) {
-            video.play().catch(function () {});
+            playWithAudioFallback(video);
             playIcon.src = ICON_PAUSE;
             playIcon.alt = 'Pause';
         } else {
@@ -907,8 +987,8 @@
         if (!video) return;
         video.muted = !video.muted;
         playerState.muted = video.muted;
-        muteIcon.src = video.muted ? ICON_MUTE : ICON_UNMUTE;
-        muteIcon.alt = video.muted ? 'Mute' : 'Unmute';
+        persistPlayerState();
+        syncMuteUi();
     }
 
     function toggleLoop() {
@@ -917,6 +997,7 @@
         if (video) video.loop = loopActive;
         loopIcon.src = loopActive ? ICON_LOOP_ON : ICON_LOOP_OFF;
         loopIcon.alt = loopActive ? 'Loop On' : 'Loop Off';
+        persistPlayerState();
     }
 
     playBtn.addEventListener('click', togglePlay);
@@ -933,6 +1014,11 @@
         playIcon.src = ICON_PAUSE;
         playIcon.alt = 'Pause';
         hideControls();
+    }, true);
+    vpStrip.addEventListener('playing', function (e) {
+        if (!isCurrentVideoTarget(e.target)) return;
+        // Warm the next slide after current playback is stable.
+        setTimeout(warmNextSlide, 1200);
     }, true);
     vpStrip.addEventListener('pause', function (e) {
         if (!isCurrentVideoTarget(e.target)) return;
@@ -952,14 +1038,23 @@
     }, true);
     vpStrip.addEventListener('volumechange', function (e) {
         if (!isCurrentVideoTarget(e.target)) return;
+        if (e.target._vmMuteFallback) {
+            e.target._vmMuteFallback = false;
+            // Temporary autoplay-policy fallback: don't overwrite saved preference.
+            if (playerState.muted === false) {
+                syncMuteUi(true);
+                return;
+            }
+        }
         playerState.volume = e.target.volume;
         playerState.muted = e.target.muted;
-        muteIcon.src = e.target.muted ? ICON_MUTE : ICON_UNMUTE;
-        muteIcon.alt = e.target.muted ? 'Mute' : 'Unmute';
+        persistPlayerState();
+        syncMuteUi();
     }, true);
     vpStrip.addEventListener('ratechange', function (e) {
         if (!isCurrentVideoTarget(e.target)) return;
         playerState.rate = e.target.playbackRate;
+        persistPlayerState();
     }, true);
 
     wrapper.addEventListener('click', function (e) {
@@ -2292,16 +2387,14 @@
     var initialEntry = slideMap.get(currentFeedIndex);
     if (initialEntry) {
         video = initialEntry.video;
-        playerState.volume = 1.0;
-        playerState.muted = false;
-        playerState.rate = 1.0;
-        playerState.loop = false;
-        video.volume = 1.0;
-        video.muted = false;
+        applyPlayerStateToVideo(video);
     }
-
-    updateScrubSrc(currentVideoId);
-    updateMobileScrubSrc(currentVideoId);
+    syncMuteUi();
+    loopActive = !!playerState.loop;
+    if (loopIcon) {
+        loopIcon.src = loopActive ? ICON_LOOP_ON : ICON_LOOP_OFF;
+        loopIcon.alt = loopActive ? 'Loop On' : 'Loop Off';
+    }
 
     applyMirrorState();
     loadPlaylists(1);
