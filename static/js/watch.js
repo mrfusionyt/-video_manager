@@ -216,14 +216,15 @@
 
         var videoEl = document.createElement('video');
         videoEl.className = 'vp-video';
-        videoEl.setAttribute('preload', 'auto');
-        videoEl.setAttribute('src', '/video/' + videoId);
+        var isCurrent = feedIndex === currentFeedIndex;
+        videoEl.preload = isCurrent ? 'auto' : 'metadata';
         videoEl.setAttribute('playsinline', '');
         videoEl.setAttribute('webkit-playsinline', '');
         videoEl.setAttribute('muted', '');
         videoEl.playsInline = true;
         videoEl.muted = true;
         videoEl.loop = false;
+        videoEl.src = '/video/' + videoId;
 
         slideEl.appendChild(videoEl);
 
@@ -257,18 +258,58 @@
                 loadingSub.textContent = 'Buffering from your PC…';
             }
         };
-        var showLoading = function () { setLoading(true, false); };
-        var hideLoading = function () { setLoading(false, false); };
-        var failLoading = function () { setLoading(true, true); };
+        var loadingTimer = null;
+        var clearLoadingTimer = function () {
+            if (loadingTimer) {
+                clearTimeout(loadingTimer);
+                loadingTimer = null;
+            }
+        };
+        var shouldShowLoading = function () {
+            // Don't cover an already-playing video on transient stalls: the
+            // browser can keep playing from buffered data.
+            if (videoEl.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+                !videoEl.paused && !videoEl.ended && !videoEl.seeking) {
+                return false;
+            }
+            // Metadata is enough to start playback/seek; keep the overlay only
+            // while there is no decodable frame yet.
+            return videoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA;
+        };
+        var syncLoading = function (failed) {
+            if (failed) {
+                clearLoadingTimer();
+                setLoading(true, true);
+                return;
+            }
+            if (!shouldShowLoading()) {
+                clearLoadingTimer();
+                setLoading(false, false);
+                return;
+            }
+            // Avoid flicker/false "buffering" on short network hiccups.
+            if (!loadingTimer) {
+                loadingTimer = setTimeout(function () {
+                    loadingTimer = null;
+                    setLoading(shouldShowLoading(), false);
+                }, 180);
+            }
+        };
+        var failLoading = function () { syncLoading(true); };
 
-        videoEl.addEventListener('loadstart', showLoading);
-        videoEl.addEventListener('waiting', showLoading);
-        videoEl.addEventListener('stalled', showLoading);
-        videoEl.addEventListener('seeking', showLoading);
-        videoEl.addEventListener('loadeddata', hideLoading);
-        videoEl.addEventListener('canplay', hideLoading);
-        videoEl.addEventListener('playing', hideLoading);
-        videoEl.addEventListener('seeked', hideLoading);
+        videoEl.addEventListener('loadstart', function () { syncLoading(false); });
+        videoEl.addEventListener('waiting', function () { syncLoading(false); });
+        videoEl.addEventListener('stalled', function () { syncLoading(false); });
+        videoEl.addEventListener('seeking', function () { syncLoading(false); });
+        videoEl.addEventListener('loadedmetadata', function () { syncLoading(false); });
+        videoEl.addEventListener('loadeddata', function () { syncLoading(false); });
+        videoEl.addEventListener('canplay', function () { syncLoading(false); });
+        videoEl.addEventListener('canplaythrough', function () { syncLoading(false); });
+        videoEl.addEventListener('playing', function () { syncLoading(false); });
+        videoEl.addEventListener('timeupdate', function () { syncLoading(false); });
+        videoEl.addEventListener('seeked', function () { syncLoading(false); });
+        videoEl.addEventListener('suspend', function () { syncLoading(false); });
+        videoEl.addEventListener('emptied', function () { syncLoading(false); });
         videoEl.addEventListener('error', failLoading);
 
         attachPersistence(videoEl, videoId);
@@ -322,7 +363,12 @@
 
         vpStrip.innerHTML = '';
         for (var m = 0; m < want.length; m++) {
-            vpStrip.appendChild(slideMap.get(want[m]).slide);
+            var entry = slideMap.get(want[m]);
+            // Only the active slide should aggressively preload; neighboring
+            // slides keep metadata/light buffering to avoid 3-way bandwidth
+            // contention on slower LAN/Wi-Fi.
+            entry.video.preload = (entry.feedIndex === currentFeedIndex) ? 'auto' : 'metadata';
+            vpStrip.appendChild(entry.slide);
         }
 
         if (resetPosition) {
