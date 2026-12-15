@@ -50,6 +50,9 @@
     var video = null;
 
     var PLAYER_PREFS_KEY = 'vm_player_prefs_v1';
+    var suppressVolumechangeFor = null;
+    var suppressVolumechangeTimer = null;
+
     var playerState = (function () {
         var state = { volume: 1.0, muted: false, rate: 1.0, loop: false };
         try {
@@ -80,6 +83,15 @@
                 loop: playerState.loop
             }));
         } catch (e) {}
+    }
+
+    function suppressNextVolumechange(el) {
+        suppressVolumechangeFor = el;
+        if (suppressVolumechangeTimer) clearTimeout(suppressVolumechangeTimer);
+        suppressVolumechangeTimer = setTimeout(function () {
+            suppressVolumechangeFor = null;
+            suppressVolumechangeTimer = null;
+        }, 1000);
     }
 
     function buildWatchQuery() {
@@ -254,8 +266,8 @@
         else videoEl.preload = 'none';
         videoEl.setAttribute('playsinline', '');
         videoEl.setAttribute('webkit-playsinline', '');
-        videoEl.setAttribute('muted', '');
         videoEl.playsInline = true;
+        // Default muted for safety; actual state is applied by applyPlayerStateToVideo().
         videoEl.muted = true;
         videoEl.loop = false;
         videoEl.src = '/video/' + videoId;
@@ -263,88 +275,40 @@
         slideEl.appendChild(videoEl);
 
         var loading = document.createElement('div');
-        loading.className = 'vp-loading is-visible';
+        loading.className = 'vp-loading';
         loading.setAttribute('aria-hidden', 'true');
         loading.innerHTML = ''
             + '<div class="vp-loading-card">'
-            + '<div class="vp-loading-mark">▶</div>'
-            + '<div class="vp-loading-ring"></div>'
-            + '<div class="vp-loading-title">Loading video</div>'
-            + '<div class="vp-loading-sub">Buffering from your PC…</div>'
-            + '<div class="vp-loading-dots"><i></i><i></i><i></i></div>'
+            + '<div class="vp-loading-mark">!</div>'
+            + '<div class="vp-loading-title">Video unavailable</div>'
+            + '<div class="vp-loading-sub">Check the connection to your PC</div>'
             + '</div>';
         slideEl.appendChild(loading);
 
         var loadingTitle = loading.querySelector('.vp-loading-title');
         var loadingSub = loading.querySelector('.vp-loading-sub');
         var loadingMark = loading.querySelector('.vp-loading-mark');
-        var loadingRing = loading.querySelector('.vp-loading-ring');
         var setLoading = function (visible, failed) {
-            loading.classList.toggle('is-visible', Boolean(visible));
-            loading.classList.toggle('is-error', Boolean(failed));
-            if (failed) {
-                loadingMark.textContent = '!';
-                loadingTitle.textContent = 'Video unavailable';
-                loadingSub.textContent = 'Check the connection to your PC';
-            } else {
-                loadingMark.textContent = '▶';
-                loadingTitle.textContent = 'Loading video';
-                loadingSub.textContent = 'Buffering from your PC…';
+            // No buffering overlay: keep last frame visible while loading/seeking.
+            // Only show overlay for actual load errors.
+            var showError = Boolean(visible && failed);
+            loading.classList.toggle('is-visible', showError);
+            loading.classList.toggle('is-error', showError);
+            if (showError) {
+                if (loadingMark) loadingMark.textContent = '!';
+                if (loadingTitle) loadingTitle.textContent = 'Video unavailable';
+                if (loadingSub) loadingSub.textContent = 'Check the connection to your PC';
             }
-        };
-        var loadingTimer = null;
-        var clearLoadingTimer = function () {
-            if (loadingTimer) {
-                clearTimeout(loadingTimer);
-                loadingTimer = null;
-            }
-        };
-        var shouldShowLoading = function () {
-            // Don't cover an already-playing video on transient stalls: the
-            // browser can keep playing from buffered data.
-            if (videoEl.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
-                !videoEl.paused && !videoEl.ended && !videoEl.seeking) {
-                return false;
-            }
-            // Metadata is enough to start playback/seek; keep the overlay only
-            // while there is no decodable frame yet.
-            return videoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA;
         };
         var syncLoading = function (failed) {
-            if (failed) {
-                clearLoadingTimer();
-                setLoading(true, true);
-                return;
-            }
-            if (!shouldShowLoading()) {
-                clearLoadingTimer();
-                setLoading(false, false);
-                return;
-            }
-            // Avoid flicker/false "buffering" on short network hiccups.
-            if (!loadingTimer) {
-                loadingTimer = setTimeout(function () {
-                    loadingTimer = null;
-                    setLoading(shouldShowLoading(), false);
-                }, 180);
-            }
+            setLoading(Boolean(failed), Boolean(failed));
         };
         var failLoading = function () { syncLoading(true); };
 
-        videoEl.addEventListener('loadstart', function () { syncLoading(false); });
-        videoEl.addEventListener('waiting', function () { syncLoading(false); });
-        videoEl.addEventListener('stalled', function () { syncLoading(false); });
-        videoEl.addEventListener('seeking', function () { syncLoading(false); });
-        videoEl.addEventListener('loadedmetadata', function () { syncLoading(false); });
+        videoEl.addEventListener('error', failLoading);
         videoEl.addEventListener('loadeddata', function () { syncLoading(false); });
         videoEl.addEventListener('canplay', function () { syncLoading(false); });
-        videoEl.addEventListener('canplaythrough', function () { syncLoading(false); });
         videoEl.addEventListener('playing', function () { syncLoading(false); });
-        videoEl.addEventListener('timeupdate', function () { syncLoading(false); });
-        videoEl.addEventListener('seeked', function () { syncLoading(false); });
-        videoEl.addEventListener('suspend', function () { syncLoading(false); });
-        videoEl.addEventListener('emptied', function () { syncLoading(false); });
-        videoEl.addEventListener('error', failLoading);
 
         attachPersistence(videoEl, videoId);
 
@@ -497,53 +461,56 @@
             }
         } catch (e) {}
 
-        playerState.volume = currentEntry.video.volume;
-        playerState.muted = currentEntry.video.muted;
-        playerState.rate = currentEntry.video.playbackRate;
-        playerState.loop = currentEntry.video.loop;
+        // Persist the user's chosen audio/settings state before switching.
+        // Source of truth is playerState (updated by user actions / volumechange).
+        // Do not read muted from the outgoing element: it may be temporarily muted
+        // by an autoplay-policy fallback and would wipe the user's "sound on" choice.
+        if (currentEntry && currentEntry.video) {
+            if (typeof currentEntry.video.volume === 'number') playerState.volume = currentEntry.video.volume;
+            if (typeof currentEntry.video.playbackRate === 'number') playerState.rate = currentEntry.video.playbackRate;
+            if (typeof currentEntry.video.loop === 'boolean') playerState.loop = currentEntry.video.loop;
+        }
         persistPlayerState();
 
+        // Apply saved state to the next slide, but don't block swipe on buffering.
+        // Keep the last frame visible until the new video can render.
         applyPlayerStateToVideo(targetEntry.video);
-        try { targetEntry.video.currentTime = 0; } catch (e) {}
+        var hasFrame = false;
+        try { hasFrame = targetEntry.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA; } catch (e) { hasFrame = false; }
+        if (!hasFrame) {
+            // Only reset position when there is no frame yet; if a frame exists,
+            // keeping currentTime avoids a visible jump to black/0.
+            try { if (targetEntry.video.currentTime > 0.05) targetEntry.video.currentTime = 0; } catch (e) {}
+        }
+
         // Mute the outgoing slide to avoid double-audio during the transition.
-        currentEntry.video.muted = true;
+        // Ignore this programmatic mute so it doesn't wipe the user's saved choice.
+        try {
+            if (!currentEntry.video.muted) suppressNextVolumechange(currentEntry.video);
+            currentEntry.video.muted = true;
+        } catch (e) {}
 
-        var ready = new Promise(function (resolve) {
-            if (targetEntry.video.readyState >= 3) { resolve(); return; }
-            var done = false;
-            var finish = function () {
-                if (done) return; done = true;
-                targetEntry.video.removeEventListener('canplay', finish);
-                targetEntry.video.removeEventListener('loadeddata', finish);
-                targetEntry.video.removeEventListener('error', finish);
-                resolve();
+        // Start playback immediately (no ready-gate). Playback/buffering can continue
+        // during/after the slide animation, while the last frame remains visible.
+        playWithAudioFallback(targetEntry.video);
+
+        requestAnimationFrame(function () {
+            vpStrip.style.transition = 'transform ' + FEED_DURATION + 'ms ' + FEED_EASING;
+            vpStrip.style.transform = 'translate3d(0, ' + (-targetPos * 100) + '%, 0)';
+
+            var finalized = false;
+            var finalize = function () {
+                if (finalized) return;
+                finalized = true;
+                vpStrip.removeEventListener('transitionend', onEnd);
+                finalizeNavigation(nextIdx);
             };
-            targetEntry.video.addEventListener('canplay', finish, { once: true });
-            targetEntry.video.addEventListener('loadeddata', finish, { once: true });
-            targetEntry.video.addEventListener('error', finish, { once: true });
-            setTimeout(finish, 800);
-        });
-
-        ready.then(function () {
-            playWithAudioFallback(targetEntry.video);
-            requestAnimationFrame(function () {
-                vpStrip.style.transition = 'transform ' + FEED_DURATION + 'ms ' + FEED_EASING;
-                vpStrip.style.transform = 'translate3d(0, ' + (-targetPos * 100) + '%, 0)';
-
-                var finalized = false;
-                var finalize = function () {
-                    if (finalized) return;
-                    finalized = true;
-                    vpStrip.removeEventListener('transitionend', onEnd);
-                    finalizeNavigation(nextIdx);
-                };
-                var onEnd = function (e) {
-                    if (e.target !== vpStrip || e.propertyName !== 'transform') return;
-                    finalize();
-                };
-                vpStrip.addEventListener('transitionend', onEnd);
-                setTimeout(finalize, FEED_DURATION + 80);
-            });
+            var onEnd = function (e) {
+                if (e.target !== vpStrip || e.propertyName !== 'transform') return;
+                finalize();
+            };
+            vpStrip.addEventListener('transitionend', onEnd);
+            setTimeout(finalize, FEED_DURATION + 80);
         });
     }
 
@@ -561,7 +528,15 @@
         if (newEntry) {
             video = newEntry.video;
             applyPlayerStateToVideo(video);
-            playWithAudioFallback(video);
+            // Playback was already started in navigateToVideo() (user gesture).
+            // Avoid re-triggering play() outside the gesture, which can cause
+            // autoplay-policy mute fallback and make sound "randomly" turn off.
+            if (video.paused) {
+                try {
+                    var p = video.play();
+                    if (p && typeof p.catch === 'function') p.catch(function () {});
+                } catch (e) {}
+            }
         }
 
         window.history.pushState(
@@ -1038,6 +1013,14 @@
     }, true);
     vpStrip.addEventListener('volumechange', function (e) {
         if (!isCurrentVideoTarget(e.target)) return;
+        if (suppressVolumechangeFor === e.target) {
+            suppressVolumechangeFor = null;
+            if (suppressVolumechangeTimer) clearTimeout(suppressVolumechangeTimer);
+            suppressVolumechangeTimer = null;
+            // Programmatic transition mute: do not overwrite user's preference.
+            syncMuteUi(playerState.muted);
+            return;
+        }
         if (e.target._vmMuteFallback) {
             e.target._vmMuteFallback = false;
             // Temporary autoplay-policy fallback: don't overwrite saved preference.
