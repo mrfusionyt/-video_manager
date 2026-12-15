@@ -270,6 +270,8 @@
         // Default muted for safety; actual state is applied by applyPlayerStateToVideo().
         videoEl.muted = true;
         videoEl.loop = false;
+        // Keep the player surface black (no play-circle/poster stub) until a real frame is ready.
+        videoEl.poster = "data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='9'%3E%3Crect width='100%25' height='100%25' fill='%23000'/%3E%3C/svg%3E";
         videoEl.src = '/video/' + videoId;
 
         slideEl.appendChild(videoEl);
@@ -400,6 +402,40 @@
         el.loop = playerState.loop;
         if (isMirrored) el.style.transform = 'scaleX(-1)';
         else el.style.transform = '';
+    }
+
+    // When a video has no saved position (fresh open), force-decode the first frame
+    // so the user sees actual video content instead of a black/stub frame on play.
+    function primeInitialPreview(entry) {
+        if (!entry || !entry.video) return Promise.resolve();
+        var v = entry.video;
+        var saved = loadVideoPosition(entry.videoId);
+        if (saved && saved >= MIN_SAVE_SECONDS) return Promise.resolve();
+        try {
+            if (v.readyState >= 2 && v.currentTime > 0.01) return Promise.resolve();
+        } catch (e) {}
+
+        return new Promise(function (resolve) {
+            var done = function () {
+                v.removeEventListener('loadeddata', onReady);
+                v.removeEventListener('error', onReady);
+                resolve();
+            };
+            var onReady = function () {
+                // Nudge decoder to produce a displayable frame at start.
+                try {
+                    if (Math.abs(v.currentTime) < 0.01) v.currentTime = 0.001;
+                } catch (e) {}
+                // Give the browser a tick to paint the frame.
+                setTimeout(done, 60);
+            };
+
+            if (v.readyState >= 2) { onReady(); return; }
+            v.addEventListener('loadeddata', onReady, { once: true });
+            v.addEventListener('error', done, { once: true });
+            // Safety timeout so we never block startup forever on a slow/broken source.
+            setTimeout(done, 1500);
+        });
     }
 
     function syncMuteUi(muted) {
@@ -1129,6 +1165,8 @@
         var url = '/video/' + videoId;
         if (scrubVideo.src && scrubVideo.src.indexOf(url) !== -1) return;
         scrubVideo.src = url;
+        // Preload scrub frame data so timeline hover/seek shows a real frame, not a stub.
+        scrubVideo.preload = 'auto';
         try { scrubVideo.load(); } catch (e) {}
     }
     function updateMobileScrubSrc(videoId) {
@@ -1136,6 +1174,8 @@
         var url = '/video/' + videoId;
         if (mobileScrubVideo.src && mobileScrubVideo.src.indexOf(url) !== -1) return;
         mobileScrubVideo.src = url;
+        // Preload scrub frame data so timeline scrub shows a real frame, not a stub.
+        mobileScrubVideo.preload = 'auto';
         try { mobileScrubVideo.load(); } catch (e) {}
     }
 
@@ -2371,6 +2411,9 @@
     if (initialEntry) {
         video = initialEntry.video;
         applyPlayerStateToVideo(video);
+        // Preload/decode the first frame on launch so the player shows a real preview
+        // instead of a browser play-stub/poster placeholder.
+        primeInitialPreview(initialEntry);
     }
     syncMuteUi();
     loopActive = !!playerState.loop;
