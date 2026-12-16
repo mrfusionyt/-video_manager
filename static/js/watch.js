@@ -270,8 +270,8 @@
         // Default muted for safety; actual state is applied by applyPlayerStateToVideo().
         videoEl.muted = true;
         videoEl.loop = false;
-        // Keep the player surface black (no play-circle/poster stub) until a real frame is ready.
-        videoEl.poster = "data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='9'%3E%3Crect width='100%25' height='100%25' fill='%23000'/%3E%3C/svg%3E";
+        // Show a real frame preview before video bytes are ready.
+        videoEl.poster = '/thumbnail/' + videoId + '?v=2';
         videoEl.src = '/video/' + videoId;
 
         slideEl.appendChild(videoEl);

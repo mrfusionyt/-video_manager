@@ -65,11 +65,11 @@ public class MainActivity extends Activity {
     private static final String[] NAV_LABELS = {"Videos", "Photos", "Classify", "Transfer", "More"};
 
     private static final String[] MORE_LABELS = {
-            "Folders", "Library Maintenance", "Tasks", "Duplicates", "YouTube Downloader",
-            "Instagram Downloader", "Settings", "Open web menu", "Server address..."
+            "Folders", "Library Maintenance", "Tasks", "Duplicates", "Settings",
+            "Open web menu", "Server address..."
     };
     private static final String[] MORE_PATHS = {
-            "folders", "tools", "tasks", "duplicates", "youtube", "instagram", "settings",
+            "folders", "tools", "tasks", "duplicates", "settings",
             null, null
     };
 

@@ -90,27 +90,9 @@
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if request.endpoint == 'youtube.index' %}active{% endif %}"
-                           href="{{ url_for('youtube.index') }}">
-                            YouTube Downloader
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.endpoint == 'instagram.index' %}active{% endif %}"
-                           href="{{ url_for('instagram.index') }}">
-                            Instagram Downloader
-                        </a>
-                    </li>
-                    <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'photo_classifier.index' %}active{% endif %}"
                            href="{{ url_for('photo_classifier.index') }}">
                             PhotoClassifier
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.endpoint == 'file_transfer.index' %}active{% endif %}"
-                           href="{{ url_for('file_transfer.index') }}">
-                            File Transfer
                         </a>
                     </li>
                     <li class="nav-item">
@@ -289,24 +271,8 @@
                     </a>
                 </li>
                 <li>
-                    <a href="{{ url_for('youtube.index') }}">
-                        <span>YouTube Downloader</span>
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ url_for('instagram.index') }}">
-                        <span>Instagram Downloader</span>
-                    </a>
-                </li>
-                <li>
                     <a href="{{ url_for('photo_classifier.index') }}">
                         <span>PhotoClassifier</span>
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ url_for('file_transfer.index') }}"
-                       class="{% if request.endpoint == 'file_transfer.index' %}active{% endif %}">
-                        <span>File Transfer</span>
                     </a>
                 </li>
                 <li>
@@ -495,25 +461,6 @@
         <div class="drawer-section">
             <div class="drawer-section-title">More</div>
             <ul class="drawer-nav">
-                <li>
-                    <a href="{{ url_for('instagram.index') }}">
-                        <img src="{{ url_for('serve_image', filename='instagram.png') }}" alt="Instagram" class="drawer-icon">
-                        <span>Instagram Downloader</span>
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ url_for('youtube.index') }}">
-                        <img src="{{ url_for('serve_image', filename='youtube.png') }}" alt="YouTube" class="drawer-icon">
-                        <span>YouTube Downloader</span>
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ url_for('file_transfer.index') }}"
-                       class="{% if request.endpoint == 'file_transfer.index' %}active{% endif %}">
-                        <span>File Transfer</span>
-                    </a>
-                </li>
-                <li class="drawer-divider"></li>
                 <li>
                     <a href="{{ url_for('settings', profile=current_profile) }}"
                        class="{% if request.endpoint == 'settings' %}active{% endif %}">
