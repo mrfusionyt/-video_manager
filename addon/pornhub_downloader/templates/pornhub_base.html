@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Pornhub Downloader{% endblock %}</title>
+    <link rel="icon" type="image/png" href="{{ url_for('serve_image', filename='video.png') }}">
+    <link href="{{ url_for('static', filename='vendor/bootstrap/bootstrap.min.css') }}" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/youtube.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/vm_unified.css') }}">
+    {% block styles %}{% endblock %}
+
+    <style>
+    .vm-sidebar { background: var(--bg-surface); border-right: 1px solid var(--border); min-height: calc(100vh - 70px); padding-top: 10px; }
+    .vm-sidebar h5 { color: #fff; font-size: 1rem; font-weight: 600; padding: 0 1rem; margin-bottom: 0.75rem; }
+    .vm-sidebar .nav-link {
+        color: #e6e7ea; margin: 3px 8px; padding: 7px 10px;
+        background: transparent; border: 1px solid #3a3f45; border-radius: 0;
+        font-size: 0.9rem; transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+    }
+    .vm-sidebar .nav-link:hover { color: #ffffff; border-color: #6f7780; background: #30363c; }
+    .vm-sidebar .nav-link.active { color: #fff; border-color: #8a9098; background: #343a40; }
+    .vm-sidebar .sidebar-divider { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #444; }
+    .navbar .vm-brand { color: #ffffff !important; font-weight: 700; }
+    .navbar .nav-link, .navbar .navbar-text { color: #e8eaed !important; }
+    .navbar .nav-link:hover { color: #ffffff !important; }
+    </style>
+</head>
+<body>
+<nav class="navbar navbar-expand-lg navbar-dark">
+    <div class="container-fluid">
+        <a class="navbar-brand d-flex align-items-center gap-2 vm-brand" href="{{ url_for('index') }}">
+            <img src="{{ url_for('serve_image', filename='video.png') }}" alt="VideoManager" width="28" height="28">
+            <span>VideoManager</span>
+        </a>
+        <div class="collapse navbar-collapse">
+            <ul class="navbar-nav me-auto">
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('pornhub.index') }}">Home</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('pornhub.tasks_list') }}">Tasks</a></li>
+            </ul>
+            <span class="navbar-text me-3">
+                <a class="nav-link d-inline" href="{{ url_for('index') }}">&larr; Back to VideoManager</a>
+            </span>
+        </div>
+    </div>
+</nav>
+
+<div class="container-fluid">
+    <div class="row">
+        <nav class="col-md-2 d-none d-md-block vm-sidebar">
+            <h5 class="mt-3">Navigation</h5>
+            <ul class="nav flex-column">
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('index') }}">Home</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('random_video') }}">Random Video</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('random_player') }}">Random Player</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('tags') }}">Tags</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('folders') }}">Folders</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('manage_tags') }}">Tag Manager</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('history') }}">History</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('settings') }}">Settings</a></li>
+            </ul>
+            <h5 class="sidebar-divider">Tools</h5>
+            <ul class="nav flex-column">
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('tools_page') }}">Library Maintenance</a></li>
+                <li class="nav-item"><a class="nav-link active" href="{{ url_for('pornhub.index') }}">Pornhub Downloader</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('photo_classifier.index') }}">PhotoClassifier</a></li>
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('duplicates_page') }}">Duplicates</a></li>
+            </ul>
+        </nav>
+        <main class="col-md-10 ms-sm-auto px-4 py-3">
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+</div>
+
+<script src="{{ url_for('static', filename='vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

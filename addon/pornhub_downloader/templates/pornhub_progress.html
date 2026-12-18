@@ -1,0 +1,196 @@
+{% extends "pornhub_base.html" %}
+{% block title %}Downloading...{% endblock %}
+{% block content %}
+
+<div class="container py-4">
+  <h4 class="mb-3">Downloading</h4>
+
+  <div class="card mb-3">
+    <div class="card-body">
+      <p class="mb-2">
+        <strong>Status:</strong>
+        <span id="taskStatus">Starting...</span>
+      </p>
+
+      <div class="progress mb-3" style="height: 22px;">
+        <div id="progressBar"
+             class="progress-bar progress-bar-striped progress-bar-animated"
+             role="progressbar"
+             style="width: 0%;"
+             aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">0%</div>
+      </div>
+
+      <p class="mb-2">
+        <strong>Current:</strong>
+        <span id="currentVideo">-</span>
+      </p>
+
+      <p class="mb-2">
+        <strong>Items:</strong>
+        <span id="itemsDone">0</span> / <span id="itemsTotal">0</span>
+      </p>
+
+      <div class="d-flex gap-2">
+        <button type="button"
+                class="btn btn-danger"
+                id="cancelBtn"
+                data-task-id="{{ task.id }}">
+          Cancel
+        </button>
+        <a href="{{ url_for('pornhub.index') }}" class="btn btn-secondary">
+          Back
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <h6 class="mt-4">Downloaded files:</h6>
+  <ul id="resultFiles" class="list-group mb-3"></ul>
+</div>
+
+<!-- -->
+<div class="modal fade" id="cancelModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Cancel download?</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-0">
+          The current download will be interrupted. Already downloaded files will remain on disk.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
+          No
+        </button>
+        <button type="button" class="btn btn-danger" id="cancelConfirmBtn">
+          Yes, cancel
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  var cancelBtn        = document.getElementById('cancelBtn');
+  var cancelConfirmBtn = document.getElementById('cancelConfirmBtn');
+  var cancelModalEl    = document.getElementById('cancelModal');
+  var progressBar      = document.getElementById('progressBar');
+  var taskStatus       = document.getElementById('taskStatus');
+  var currentVideo     = document.getElementById('currentVideo');
+  var itemsDone        = document.getElementById('itemsDone');
+  var itemsTotal       = document.getElementById('itemsTotal');
+  var resultFiles      = document.getElementById('resultFiles');
+
+  if (!cancelBtn || !cancelModalEl) return;
+
+  var taskId = cancelBtn.dataset.taskId;
+  var cancelModal = new bootstrap.Modal(cancelModalEl);
+
+  //
+  cancelBtn.addEventListener('click', function () {
+    cancelModal.show();
+  });
+
+  //
+  cancelConfirmBtn.addEventListener('click', function () {
+    cancelConfirmBtn.disabled = true;
+    cancelConfirmBtn.textContent = 'Cancelling...';
+
+    fetch('/pornhub/cancel/' + taskId, { method: 'POST' })
+      .then(function (r) { return r.json().catch(function () { return {}; }); })
+      .then(function (data) {
+        cancelModal.hide();
+        if (data && data.success) {
+          taskStatus.textContent = 'Cancelled by user.';
+          progressBar.classList.remove('progress-bar-animated');
+          progressBar.classList.add('bg-secondary');
+        } else {
+          taskStatus.textContent = (data.error || 'Failed to cancel');
+        }
+      })
+      .catch(function (err) {
+        console.error('cancel error:', err);
+        taskStatus.textContent = 'Cancellation error';
+      })
+      .finally(function () {
+        cancelConfirmBtn.disabled = false;
+        cancelConfirmBtn.textContent = 'Yes, cancel';
+      });
+  });
+
+  //
+  function updateUI(state) {
+    if (!state) return;
+
+    var status = state.status || 'unknown';
+    var labels = {
+      'starting': 'Starting...',
+      'running':  'Running...',
+      'complete': 'Done',
+      'error':    'Error',
+      'cancelled':'Cancelled'
+    };
+    taskStatus.textContent = labels[status] || status;
+
+    var pct = Math.max(0, Math.min(100, state.progress_percent || 0));
+    progressBar.style.width = pct + '%';
+    progressBar.setAttribute('aria-valuenow', pct);
+    progressBar.textContent = pct.toFixed(1) + '%';
+
+    currentVideo.textContent = state.current_video || '-';
+    itemsDone.textContent  = state.items_done  || 0;
+    itemsTotal.textContent = state.items_total || 0;
+
+  //
+    resultFiles.innerHTML = '';
+    (state.result_files || []).forEach(function (f) {
+      var li = document.createElement('li');
+      li.className = 'list-group-item d-flex justify-content-between align-items-center';
+
+      var a = document.createElement('a');
+      a.href = '/pornhub/media/' + taskId + '/' + encodeURIComponent(f.name);
+      a.textContent = f.name;
+      a.target = '_blank';
+      li.appendChild(a);
+
+      if (f.is_video) {
+        var badge = document.createElement('span');
+        badge.className = 'badge bg-primary rounded-pill';
+        badge.textContent = 'video';
+        li.appendChild(badge);
+      }
+      resultFiles.appendChild(li);
+    });
+
+    if (status === 'complete' || status === 'error' || status === 'cancelled') {
+      progressBar.classList.remove('progress-bar-animated');
+    }
+  }
+
+  function poll() {
+    fetch('/pornhub/state/' + taskId)
+      .then(function (r) { return r.json(); })
+      .then(function (state) {
+        updateUI(state);
+        if (state && ['complete', 'error', 'cancelled'].indexOf(state.status) === -1) {
+          setTimeout(poll, 1500);
+        }
+      })
+      .catch(function (err) {
+        console.error('poll error:', err);
+        setTimeout(poll, 3000);
+      });
+  }
+
+  poll();
+})();
+</script>
+{% endblock %}

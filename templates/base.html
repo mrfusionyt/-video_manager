@@ -90,6 +90,12 @@
                         </a>
                     </li>
                     <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint and request.endpoint.startswith('pornhub.') %}active{% endif %}"
+                           href="{{ url_for('pornhub.index') }}">
+                            Pornhub Downloader
+                        </a>
+                    </li>
+                    <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'photo_classifier.index' %}active{% endif %}"
                            href="{{ url_for('photo_classifier.index') }}">
                             PhotoClassifier

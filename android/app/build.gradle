@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     id 'com.android.application'
 }
 
@@ -10,8 +10,8 @@ android {
         applicationId 'com.videomanager.phone'
         minSdk 24
         targetSdk 36
-        versionCode 132
-        versionName '1.0.30'
+        versionCode 133
+        versionName '1.0.31'
     }
 
     compileOptions {
