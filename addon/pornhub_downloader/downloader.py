@@ -94,7 +94,9 @@ if IS_FROZEN and not YTDLP_EXE:
 def _sp_env():
     env = os.environ.copy()
     env['PYTHONIOENCODING'] = 'utf-8'
-    env['PYTHONUTF8'] = '1'
+    # PYTHONUTF8=1 breaks curl_cffi's CA loading when certifi's path contains
+    # non-ASCII characters (e.g. "Администратор"): curl fails with error 77.
+    env.pop('PYTHONUTF8', None)
     env['PYTHONLEGACYWINDOWSSTDIO'] = '0'
     return env
 
