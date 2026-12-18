@@ -37,9 +37,10 @@ from addon.photo_classifier import state as pv_state
 # =====================================================================
 # UPDATE SETTINGS
 # =====================================================================
-CURRENT_VERSION = '1.0.34'
+CURRENT_VERSION = '1.0.35'
 GITHUB_USER = 'mrfusionyt'
 GITHUB_REPO = '-video_manager'
+RELEASES_URL = f'https://github.com/{GITHUB_USER}/{GITHUB_REPO}/releases/latest'
 AUTO_UPDATE_INTERVAL = 3600       # seconds between automatic checks
 INSTALL_DIR = r'C:\!video_manager'  # where the compiled app installs updates
 # =====================================================================
@@ -82,6 +83,7 @@ pending_checksum_url = None
 pending_version = None
 pending_update_deferred = False
 ignored_version = None
+last_update_error = None
 update_in_progress = False
 tray_icon = None
 local_url_global = ''
@@ -428,6 +430,36 @@ def create_tray():
         print('[tray] failed:', e)
 
 
+def _update_info_from_website(info):
+    """Fallback when api.github.com is blocked or rate-limited.
+
+    The public releases/latest page redirects to the newest stable tag, so we
+    can still discover it and construct the well-known asset URLs.
+    """
+    page = RELEASES_URL
+    r = requests.get(page, timeout=(5, 15),
+                     headers={'User-Agent': 'VideoManager-Updater'},
+                     allow_redirects=True)
+    r.raise_for_status()
+    match = re.search(r'/releases/tag/([^/?#]+)', r.url)
+    tag = match.group(1) if match else ''
+    if not tag:
+        raise RuntimeError('cannot determine the latest release tag')
+    latest_version = str(tag).lstrip('v')
+    info['latest'] = latest_version
+    info['release_url'] = r.url
+    if _version_key(latest_version) <= _version_key(CURRENT_VERSION):
+        return info
+    zip_name = f'VideoManager-v{latest_version}-win64-onedir.zip'
+    base = (f'https://github.com/{GITHUB_USER}/{GITHUB_REPO}'
+            f'/releases/download/{tag}')
+    info['available'] = True
+    info['download_url'] = base + '/' + zip_name
+    info['checksum_url'] = _checksum_url_for([], info['download_url'])
+    info['error'] = None
+    return info
+
+
 def fetch_update_info():
     """Query GitHub once and return a JSON-safe description of the release."""
     info = {
@@ -443,10 +475,12 @@ def fetch_update_info():
     if GITHUB_USER == 'YOUR_NICKNAME' or GITHUB_REPO == 'YOUR_REPO':
         info['error'] = 'Update source is not configured.'
         return info
+    api_error = None
     try:
         url = f'https://api.github.com/repos/{GITHUB_USER}/{GITHUB_REPO}/releases/latest'
         r = requests.get(url, timeout=(5, 15),
-                         headers={'Accept': 'application/vnd.github+json'})
+                         headers={'Accept': 'application/vnd.github+json',
+                                  'User-Agent': 'VideoManager-Updater'})
         if r.status_code == 404:
             info['error'] = 'No releases found yet.'
             return info
@@ -456,8 +490,7 @@ def fetch_update_info():
         info['latest'] = latest_version
         info['release_url'] = data.get('html_url')
         if not latest_version:
-            info['error'] = 'The latest release has no version tag.'
-            return info
+            raise RuntimeError('The latest release has no version tag.')
         if _version_key(latest_version) <= _version_key(CURRENT_VERSION):
             return info
         download_url = None
@@ -473,22 +506,30 @@ def fetch_update_info():
                     download_url = asset.get('browser_download_url')
                     break
         if not download_url:
-            info['error'] = 'The release has no .zip asset.'
-            return info
+            raise RuntimeError('The release has no .zip asset.')
         info['available'] = True
         info['download_url'] = download_url
         info['checksum_url'] = _checksum_url_for(data.get('assets', []),
                                                  download_url)
+        info['error'] = None
         return info
     except Exception as e:
-        info['error'] = str(e)
+        api_error = str(e)
+        append_log(f'[update] GitHub API failed: {api_error}; trying website')
+
+    try:
+        return _update_info_from_website(info)
+    except Exception as e:
+        info['error'] = f'{api_error}; website fallback: {e}'
         return info
 
 
 def check_for_updates(manual=False):
     """Check GitHub once; a newer release is installed automatically."""
     global ignored_version, update_in_progress, pending_update_deferred
+    global last_update_error
     info = fetch_update_info()
+    last_update_error = info.get('error')
     if info.get('error'):
         append_log(f'[update] check error: {info["error"]}')
         return False
@@ -609,7 +650,19 @@ def force_check_update():
 
         found = check_for_updates(manual=True)
 
-        if not found and tk_root:
+        if last_update_error:
+            error_text = (str(last_update_error) +
+                          f'\n\nManual download: {RELEASES_URL}')
+            def show_error_msg():
+                append_log(f'[update] check error shown: {error_text}')
+                if status_label:
+                    status_label.config(text='Update check failed', fg='#ff8f9a')
+                if tk_root:
+                    messagebox.showerror('Update check failed', error_text,
+                                         parent=tk_root)
+            if tk_root:
+                tk_root.after(0, show_error_msg)
+        elif not found and tk_root:
             def show_latest_msg():
                 append_log('[update] you are on the latest version')
                 if status_label:
@@ -621,6 +674,14 @@ def force_check_update():
             tk_root.after(0, show_latest_msg)
         elif not found and status_label:
             tk_root.after(0, lambda: status_label.config(text='Running.', fg='#e5e7eb'))
+        elif found and pending_version and tk_root:
+            def show_found_msg():
+                messagebox.showinfo(
+                    'Update found',
+                    f'Version v{pending_version} is available. '
+                    'The launcher will install it automatically.',
+                    parent=tk_root)
+            tk_root.after(0, show_found_msg)
     threading.Thread(target=do_check, daemon=True).start()
 
 
