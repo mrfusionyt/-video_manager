@@ -1,7 +1,7 @@
 import os
 from urllib.parse import unquote
 from flask import (
-    render_template, request, redirect, url_for, jsonify, abort, send_from_directory
+    render_template, request, redirect, url_for, jsonify, abort, send_from_directory, session
 )
 from . import pornhub_bp
 from . import downloader as dl
@@ -13,15 +13,25 @@ os.makedirs(DEFAULT_SAVE_DIR, exist_ok=True)
 
 @pornhub_bp.route('/')
 def index():
+    remembered = session.get('save_dir', DEFAULT_SAVE_DIR)
     return render_template('pornhub_index.html',
-                           default_save_dir=DEFAULT_SAVE_DIR,
+                           default_save_dir=remembered,
                            recent_tasks=dl.get_all_tasks(limit=10))
 
 
 @pornhub_bp.route('/start', methods=['POST'])
 def start():
     url = request.form.get('url', '').strip()
-    save_dir = request.form.get('save_dir', '').strip() or DEFAULT_SAVE_DIR
+    save_dir = request.form.get('save_dir', '').strip()
+    if not save_dir:
+        save_dir = DEFAULT_SAVE_DIR
+    else:
+        save_dir = os.path.abspath(save_dir)
+        try:
+            os.makedirs(save_dir, exist_ok=True)
+        except Exception:
+            pass
+    session['save_dir'] = save_dir
     mode = 'video'
 
     if not url:
@@ -33,15 +43,6 @@ def start():
     if 'pornhub.com' not in url.lower():
         return render_template('pornhub_index.html',
                                error='Please enter a valid Pornhub URL (e.g. https://rt.pornhub.com/view_video.php?viewkey=...).',
-                               default_save_dir=DEFAULT_SAVE_DIR,
-                               recent_tasks=dl.get_all_tasks(limit=10))
-
-    save_dir = os.path.abspath(save_dir)
-    try:
-        os.makedirs(save_dir, exist_ok=True)
-    except Exception as e:
-        return render_template('pornhub_index.html',
-                               error=f'Cannot create save dir: {e}',
                                default_save_dir=DEFAULT_SAVE_DIR,
                                recent_tasks=dl.get_all_tasks(limit=10))
 

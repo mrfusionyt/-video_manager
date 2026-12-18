@@ -37,7 +37,7 @@ from addon.photo_classifier import state as pv_state
 # =====================================================================
 # UPDATE SETTINGS
 # =====================================================================
-CURRENT_VERSION = '1.0.35'
+CURRENT_VERSION = '1.0.36'
 GITHUB_USER = 'mrfusionyt'
 GITHUB_REPO = '-video_manager'
 RELEASES_URL = f'https://github.com/{GITHUB_USER}/{GITHUB_REPO}/releases/latest'
