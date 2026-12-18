@@ -12,6 +12,7 @@ datas = [
     ('static', 'static'),
     ('image', 'image'),
     ('addon/youtube_downloader/templates', 'addon/youtube_downloader/templates'),
+    ('addon/pornhub_downloader/templates', 'addon/pornhub_downloader/templates'),
     ('addon/instagram_downloader/templates', 'addon/instagram_downloader/templates'),
     ('addon/photo_classifier/templates', 'addon/photo_classifier/templates'),
     ('addon/FileTransferServer/templates', 'addon/FileTransferServer/templates'),
